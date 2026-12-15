@@ -179,7 +179,7 @@ jobs:
           bin="$GITHUB_WORKSPACE/smoke/$name/censoria"
           "$bin" version
           "$bin" models | grep -q '"ok":true'
-          "$bin" classify "$GITHUB_WORKSPACE/tests/fixtures/image.png" | tee out.json
+          "$bin" classify --model open-nsfw "$GITHUB_WORKSPACE/tests/fixtures/image.png" | tee out.json
           grep -q '"nsfw_score":0.622459' out.json
           "$bin" classify --model open-nsfw,marqo-384 "$GITHUB_WORKSPACE/tests/fixtures/image.png" | grep -q '"ok":true'
 
