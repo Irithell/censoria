@@ -279,3 +279,19 @@ fn worker_runs_several_models() {
         assert_eq!(by_id(id)["error"]["code"], "ERR_INVALID_REQUEST", "{id}");
     }
 }
+
+#[test]
+fn banner_dot_sits_over_the_i() {
+    let out = censoria(&["--help"], Path::new(FIXTURES), None);
+    let text = String::from_utf8_lossy(&out.stdout);
+    let rows: Vec<&str> = text.lines().skip(1).take(5).collect();
+    let dot = rows[0].find('_').unwrap();
+    assert_eq!(rows[1].find("(_)").map(|i| i + 1), Some(dot), "{text}");
+    // the stem of the i continues straight down
+    for row in &rows[2..] {
+        assert_eq!(
+            &row[dot - 1..=dot + 1],
+            if row == &rows[4] { "|_|" } else { "| |" }
+        );
+    }
+}
