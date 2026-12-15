@@ -137,7 +137,7 @@ An installed release candidate (a version with `-`, such as `v0.1.0-rc.1`) updat
 | ![Windows](https://img.shields.io/badge/Windows-amd64-0078D6?style=flat-square&logo=dotnet&logoColor=white) | `censoria-windows-amd64.zip` |
 | ![Android](https://img.shields.io/badge/Android-arm64-3DDC84?style=flat-square&logo=android&logoColor=181825) | `censoria-android-arm64.tar.gz` |
 
-The Android archive runs from a shell (`adb shell`, Termux, or an app that starts the binary) on Android 7.0 (API 24) or newer. Its ONNX Runtime library is the one published in the official `onnxruntime-android` package.
+The Linux archives need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, RHEL 9, or newer). The Android archive runs from a shell (`adb shell`, Termux, or an app that starts the binary) on Android 7.0 (API 24) or newer. Its ONNX Runtime library is the one published in the official `onnxruntime-android` package.
 
 ### Verify a Download
 
