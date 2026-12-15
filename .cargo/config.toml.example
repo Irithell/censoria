@@ -1,0 +1,13 @@
+# Copy to config.toml and replace <NDK> with your Android NDK path (tested with r30). On macOS hosts, replace linux-x86_64 with darwin-x86_64.
+# API level 24 (Android 7.0) is the minimum.
+[target.aarch64-linux-android]
+linker = "<NDK>/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang"
+
+[target.armv7-linux-androideabi]
+linker = "<NDK>/toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi24-clang"
+
+[target.x86_64-linux-android]
+linker = "<NDK>/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android24-clang"
+
+[target.i686-linux-android]
+linker = "<NDK>/toolchains/llvm/prebuilt/linux-x86_64/bin/i686-linux-android24-clang"

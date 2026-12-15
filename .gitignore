@@ -1,0 +1,15 @@
+# Build artifacts
+/target/
+
+# Local NDK linker paths (copy from config.toml.example)
+/.cargo/config.toml
+
+# Models and runtime libraries are distributed in release archives
+/models/
+*.onnx
+*.so
+*.dylib
+*.dll
+
+.DS_Store
+Thumbs.db

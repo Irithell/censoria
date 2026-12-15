@@ -1,0 +1,158 @@
+<h1 align="center">Architecture and Protocol</h1>
+
+<p align="center">
+  <a href="../README.md"><img src="https://img.shields.io/badge/README-1e1e2e?style=flat-square&logo=github&logoColor=cdd6f4" alt="README" /></a>
+  <a href="ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-89b4fa?style=flat-square&logo=readthedocs&logoColor=181825" alt="Architecture" /></a>
+  <a href="ERROR_CODES.md"><img src="https://img.shields.io/badge/Error_Codes-1e1e2e?style=flat-square&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNmMzhiYTgiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMjIgMTdhMiAyIDAgMCAxLTIgMkg2LjgyOGEyIDIgMCAwIDAtMS40MTQuNTg2bC0yLjIwMiAyLjIwMkEuNzEuNzEgMCAwIDEgMiAyMS4yODZWNWEyIDIgMCAwIDEgMi0yaDE2YTIgMiAwIDAgMSAyIDJ6Ii8+PHBhdGggZD0iTTEyIDE1aC4wMSIvPjxwYXRoIGQ9Ik0xMiA3djQiLz48L3N2Zz4=" alt="Error Codes" /></a>
+  <a href="BENCHMARKS.md"><img src="https://img.shields.io/badge/Benchmarks-1e1e2e?style=flat-square&logo=speedtest&logoColor=a6e3a1" alt="Benchmarks" /></a>
+</p>
+
+---
+
+## Table of Contents
+
+<div align="center">
+
+[![Source Layout](https://img.shields.io/badge/Source_Layout-1e1e2e?style=for-the-badge&labelColor=89b4fa&color=181825)](#source-layout)
+[![Classify Pipeline](https://img.shields.io/badge/Classify_Pipeline-1e1e2e?style=for-the-badge&labelColor=b4befe&color=181825)](#processing-pipeline-classify)
+[![Algorithmic Details](https://img.shields.io/badge/Algorithmic_Details-1e1e2e?style=for-the-badge&labelColor=cba6f7&color=181825)](#algorithmic-details)
+[![Model Spec](https://img.shields.io/badge/Model_Spec-1e1e2e?style=for-the-badge&labelColor=a6e3a1&color=181825)](#model-spec-modeljson)
+[![Worker Protocol](https://img.shields.io/badge/Worker_Protocol-1e1e2e?style=for-the-badge&labelColor=fab387&color=181825)](#worker-protocol-censoria-worker)
+
+</div>
+
+---
+
+Terms such as model, model spec, positive labels, and runtime are defined in [Concepts](../README.md#concepts).
+
+## Source Layout
+
+```text
+src/main.rs        CLI subcommand dispatch, flag and environment loading, classify orchestration
+src/worker.rs      stdio worker: stdin reader, bounded queue, thread pool, request dispatch
+src/errors.rs      Typed error catalog
+src/model.rs       model.json parsing and validation, SHA-256 check, ONNX Runtime session pool, postprocessing
+src/preprocess.rs  Decoding (JPEG, PNG, WebP), EXIF orientation, resize, center crop, normalization
+```
+
+Dependencies: `ort` (`load-dynamic`, C API 31), `image` (decoders only), `fast_image_resize`, `sha2`, `serde`/`serde_json`, `lexopt`, and `base64`. All are pure Rust; the ONNX Runtime library is the only native code and is loaded at runtime.
+
+## Processing Pipeline (`classify`)
+
+```text
+[File, stdin, or image_base64]
+        │
+        ▼  size validation (--max-bytes)
+[decode]  format detected from content, dimension limit 16384, EXIF orientation, alpha dropped
+        │
+        ▼
+[resize]  exact W×H, or shorter side = size (longer side truncated)
+        │   convolution: nearest, bilinear, or Catmull-Rom bicubic
+        ▼
+[center crop]  offset = round_half_to_even((resized - crop) / 2)
+        │
+        ▼
+[normalize]  (pixel * scale - mean) / std per channel, RGB or BGR, NCHW or NHWC
+        │
+        ▼  free session from the model's pool (timings_ms.wait)
+[ONNX Runtime session]  input and output selected by the names in model.json
+        │
+        ▼
+[postprocess]  optional softmax, score per label, nsfw_score = sum of positive labels
+```
+
+The CLI loads the model once per process and classifies the files one after another. The worker keeps every model it has used loaded between requests.
+
+## Algorithmic Details
+
+1. **Training-equivalent preprocessing:** the resize and crop rules follow torchvision's `Resize(int)` and `CenterCrop`, which timm and most PyTorch image models use at evaluation time. The shorter side is scaled to `size` and the longer side is truncated, not rounded; the crop offset rounds half to even. A model exported from PyTorch therefore receives the tensor it was evaluated with.
+2. **Decoder differences:** JPEG decoders differ by a few intensity levels on some pixels. Compared with Pillow (`libjpeg-turbo`) on the same JPEG files, scores differ by a median of 0.0003 to 0.002 depending on the model, and no tested image crossed the 0.5 threshold. On identical pixels the difference is below 0.005.
+3. **Same results on every platform:** decoding, resizing, and normalization are pure Rust with no platform-specific code path, and the ONNX Runtime CPU provider is deterministic for a fixed thread count. Scores on Linux amd64 and Android arm64 match to 6 decimals.
+4. **Session pool:** each model has `--sessions` ONNX Runtime sessions. A session runs one inference at a time; a request takes any idle session, or waits on the next one in turn. `timings_ms.wait` reports that wait. Changing `--intra-threads` can change the last decimal of a score, because floating-point sums run in a different order.
+5. **Model integrity:** `model.onnx` is read once per load. When `model.json` has `sha256`, the hash of the file is compared before any session is created, and a mismatch stops the load with `ERR_MODEL_INVALID`. Hashing adds about 100 ms per 22 MB model on a desktop CPU, once per process for the CLI and once per model for the worker.
+
+## Model Spec (`model.json`)
+
+```json
+{
+  "spec": 1,
+  "name": "marqo-384",
+  "sha256": "<SHA-256 of model.onnx>",
+  "kind": "classifier",
+  "source": "free text: where the model comes from and its license",
+  "input": {
+    "name": "input",
+    "layout": "NCHW",
+    "resize": { "mode": "shorter_side", "size": 384, "filter": "bicubic" },
+    "crop": { "width": 384, "height": 384 },
+    "channel_order": "RGB",
+    "scale": 0.00392156862745098,
+    "mean": [0.5, 0.5, 0.5],
+    "std": [0.5, 0.5, 0.5]
+  },
+  "output": { "name": "logits", "activation": "softmax" },
+  "labels": ["NSFW", "SFW"],
+  "positive": ["NSFW"]
+}
+```
+
+| Field | Values | Rule |
+| :--- | :--- | :--- |
+| `spec` | `1` | Format version of `model.json`. Required. |
+| `name` | `string` | Must equal the directory name. |
+| `sha256` | 64 hex characters | Optional. SHA-256 of `model.onnx`, checked on every load. |
+| `kind` | `classifier` | Type of model output. |
+| `source` | `string` | Optional. Origin and license of the model, shown by `censoria models`. |
+| `input.name` | `string` | Must be an input of `model.onnx`. |
+| `input.layout` | `NCHW`, `NHWC` | Tensor shape `[1,3,H,W]` or `[1,H,W,3]`. |
+| `input.resize` | `{"mode":"exact","width","height","filter"}` or `{"mode":"shorter_side","size","filter"}` | `filter`: `nearest`, `bilinear`, or `bicubic`. |
+| `input.crop` | `width`, `height` | Center crop; non-zero and not larger than the resized image. |
+| `input.channel_order` | `RGB`, `BGR` | Channel order of the tensor. |
+| `input.scale`, `input.mean`, `input.std` | numbers; 3 values each for `mean` and `std` | `(pixel * scale - mean) / std` with `pixel` in 0–255; `scale` positive, `std` non-zero. |
+| `output.name` | `string` | Must be an output of `model.onnx`, with one value per label. |
+| `output.activation` | `softmax`, `none` | `none` when the model already outputs probabilities. |
+| `labels` | non-empty, unique | In output order. |
+| `positive` | non-empty subset of `labels` | Summed into `nsfw_score`. |
+
+## Worker Protocol (`censoria worker`)
+
+Line-delimited JSON over `stdin` and `stdout`. One thread reads `stdin` into a queue of `--concurrency` slots, and `--concurrency` threads take requests from it, so reading pauses while every thread is busy. Writes to `stdout` are serialized and flushed after each line. A request line longer than `--max-bytes * 4/3 + 4096` bytes (unlimited when `--max-bytes` is 0) receives an `ERR_INVALID_REQUEST` response without `id`, and the rest of that line is discarded.
+
+On `stdin` EOF the worker finishes every request already read and exits 0. `SIGINT` and `SIGTERM` end the process immediately, without responses for the requests in progress.
+
+### Supported Operations
+
+| `op` | Required Fields | Optional Fields |
+| :--- | :--- | :--- |
+| `classify` | `file_path` or `image_base64` (not both) | `id`, `model` |
+| `models` | — | `id` |
+| `version` | — | `id` |
+| `ping` | — | `id` |
+
+`id` is optional and can be any JSON value; when present, it is copied unchanged into the response. Requests are dispatched concurrently and are not guaranteed to run in arrival order, even with `--concurrency 1`. Always send a unique `id` when more than one request can be in flight, otherwise responses cannot be matched.
+
+`model` defaults to `--model`, or to the only model in `--models-dir`. `file_path` is read by the worker process, relative to its working directory; `-` is not accepted. `image_base64` carries the raw bytes of an image file encoded as standard Base64 with padding; URL-safe or unpadded Base64 is rejected with `ERR_INVALID_INPUT`. The `classify` data is the same object as in the CLI.
+
+A malformed line or an unknown `op` produces an `ERR_INVALID_REQUEST` response. See [Error Codes](ERROR_CODES.md).
+
+### Request and Response Examples
+
+```json
+{"id":"a","op":"classify","model":"marqo-384","file_path":"./photo.jpg"}
+{"id":"a","ok":true,"data":{"model":"marqo-384","nsfw_score":0.953722,"scores":{"NSFW":0.953722,"SFW":0.046278},"image":{"width":862,"height":738},"timings_ms":{"decode":8.1,"preprocess":2.9,"wait":0.0,"inference":104.0,"total":115.0}}}
+```
+
+```json
+{"id":"b","op":"classify","model":"open-nsfw","image_base64":"<base64-encoded image bytes>"}
+{"id":"b","ok":true,"data":{"model":"open-nsfw","nsfw_score":0.001906,"scores":{"nsfw":0.001906,"sfw":0.998094},"image":{"width":452,"height":678},"timings_ms":{"decode":2.4,"preprocess":1.6,"wait":0.0,"inference":14.2,"total":18.3}}}
+```
+
+```json
+{"id":4,"op":"frob"}
+{"id":4,"ok":false,"error":{"code":"ERR_INVALID_REQUEST","message":"ERR_INVALID_REQUEST: unknown op \"frob\" (ops: classify, models, version, ping)"}}
+```
+
+```json
+{"id":1,"op":"ping"}
+{"id":1,"ok":true,"data":{"pong":true}}
+```
