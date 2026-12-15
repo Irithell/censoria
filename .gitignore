@@ -7,6 +7,7 @@
 # Models and runtime libraries are distributed in release archives
 /models/
 *.onnx
+!/tests/fixtures/**/*.onnx
 *.so
 *.dylib
 *.dll

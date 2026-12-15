@@ -1,0 +1,44 @@
+{
+  "spec": 1,
+  "name": "tiny",
+  "sha256": "bcfdad404230fb117bf959835568622c232c6c94d92b60b4a6afeb94ba91079f",
+  "kind": "classifier",
+  "source": "synthetic test model written by censoria's maintainers (channel means)",
+  "input": {
+    "name": "input",
+    "layout": "NCHW",
+    "resize": {
+      "mode": "exact",
+      "width": 8,
+      "height": 8,
+      "filter": "nearest"
+    },
+    "crop": {
+      "width": 8,
+      "height": 8
+    },
+    "channel_order": "RGB",
+    "scale": 0.00392156862745098,
+    "mean": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "std": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  },
+  "output": {
+    "name": "logits",
+    "activation": "softmax"
+  },
+  "labels": [
+    "nsfw",
+    "sfw"
+  ],
+  "positive": [
+    "nsfw"
+  ]
+}

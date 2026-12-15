@@ -1,7 +1,7 @@
 <h1 align="center">censoria</h1>
 
 <p align="center">
-  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.77+-f74c00?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.77+" /></a>
+  <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.92+-f74c00?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 1.92+" /></a>
   <a href="https://onnxruntime.ai/"><img src="https://img.shields.io/badge/ONNX_Runtime-1.32+-005ced?style=for-the-badge&logo=onnx&logoColor=white" alt="ONNX Runtime 1.32+" /></a>
   <a href="#usage"><img src="https://img.shields.io/badge/Interface-CLI_%7C_Worker_JSON-a6e3a1?style=for-the-badge&logo=json&logoColor=181825" alt="CLI and JSON Worker" /></a>
   <a href="#license"><img src="https://img.shields.io/badge/License-MIT_%7C_Apache--2.0-cba6f7?style=for-the-badge" alt="MIT or Apache-2.0 License" /></a>
@@ -107,7 +107,7 @@ sha256sum -c checksums.sha256 --ignore-missing
 
 None for the release archives. For a build from source:
 
-- Rust `1.77+`
+- Rust `1.92+`
 - The [ONNX Runtime](https://github.com/microsoft/onnxruntime/releases) `1.32.0` (or newer) shared library for your platform
 - For Android: the [Android NDK](https://developer.android.com/ndk/downloads)
 
@@ -325,11 +325,9 @@ The safe images in that set are the hard cases (gym clothes, swimwear, selfies, 
 ## Contributing
 
 1. Run `cargo fmt` and `cargo clippy --all-targets`.
-2. Run the tests: `cargo test`. The unit tests do not need the ONNX Runtime library or any model.
+2. Run the tests: `ORT_DYLIB_PATH=/path/to/libonnxruntime.so cargo test`. The tests use a tiny model in `tests/fixtures`; without `ORT_DYLIB_PATH`, the tests that run it are skipped.
 3. Open an issue or pull request describing the change and its test coverage.
 
 ## License
 
-Licensed under either of [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
-
-The bundled models keep their own licenses: `open-nsfw` is BSD-2-Clause and `marqo-384` is Apache-2.0.
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The [bundled models](#bundled-models) keep their own licenses.
