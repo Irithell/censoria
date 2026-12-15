@@ -59,9 +59,12 @@ Dependencies: `ort` (`load-dynamic`, C API 31), `image` (decoders only), `fast_i
         │
         ▼
 [postprocess]  optional softmax, score per label, nsfw_score = sum of positive labels
+        │
+        ▼  with several models: preprocess → session → postprocess again per model, on the same decoded image
+[combine]  nsfw_score = mean or max of the models' nsfw_score, or none
 ```
 
-The CLI loads the model once per process and classifies the files one after another. The worker keeps every model it has used loaded between requests.
+The models of one image run one after another, in the order given; one session already uses every core, so running them at once would add memory without speed. The CLI loads the models once per process and classifies the files one after another. The worker keeps every model it has used loaded between requests.
 
 ## Algorithmic Details
 
@@ -124,14 +127,14 @@ On `stdin` EOF the worker finishes every request already read and exits 0. `SIGI
 
 | `op` | Required Fields | Optional Fields |
 | :--- | :--- | :--- |
-| `classify` | `file_path` or `image_base64` (not both) | `id`, `model` |
+| `classify` | `file_path` or `image_base64` (not both) | `id`, `model` or `models` (not both), `combine` |
 | `models` | — | `id` |
 | `version` | — | `id` |
 | `ping` | — | `id` |
 
 `id` is optional and can be any JSON value; when present, it is copied unchanged into the response. Requests are dispatched concurrently and are not guaranteed to run in arrival order, even with `--concurrency 1`. Always send a unique `id` when more than one request can be in flight, otherwise responses cannot be matched.
 
-`model` defaults to `--model`, or to the only model in `--models-dir`. `file_path` is read by the worker process, relative to its working directory; `-` is not accepted. `image_base64` carries the raw bytes of an image file encoded as standard Base64 with padding; URL-safe or unpadded Base64 is rejected with `ERR_INVALID_INPUT`. The `classify` data is the same object as in the CLI.
+`model` is one model name and `models` a non-empty array of names; without either, the request uses `--model`, or the only model in `--models-dir`. `combine` (`mean`, `max`, or `none`) defaults to `--combine`. A name listed twice, an empty `models`, or an unknown `combine` is rejected with `ERR_INVALID_REQUEST`. `file_path` is read by the worker process, relative to its working directory; `-` is not accepted. `image_base64` carries the raw bytes of an image file encoded as standard Base64 with padding; URL-safe or unpadded Base64 is rejected with `ERR_INVALID_INPUT`. The `classify` data is the same object as in the CLI.
 
 A malformed line or an unknown `op` produces an `ERR_INVALID_REQUEST` response. See [Error Codes](ERROR_CODES.md).
 
@@ -145,6 +148,11 @@ A malformed line or an unknown `op` produces an `ERR_INVALID_REQUEST` response. 
 ```json
 {"id":"b","op":"classify","model":"open-nsfw","image_base64":"<base64-encoded image bytes>"}
 {"id":"b","ok":true,"data":{"model":"open-nsfw","nsfw_score":0.001906,"scores":{"nsfw":0.001906,"sfw":0.998094},"image":{"width":452,"height":678},"timings_ms":{"decode":2.4,"preprocess":1.6,"wait":0.0,"inference":14.2,"total":18.3}}}
+```
+
+```json
+{"id":"c","op":"classify","models":["open-nsfw","marqo-384"],"combine":"max","file_path":"./photo.jpg"}
+{"id":"c","ok":true,"data":{"models":["open-nsfw","marqo-384"],"combine":"max","nsfw_score":0.11286,"results":[{"model":"open-nsfw","nsfw_score":0.036631,"scores":{"nsfw":0.036631,"sfw":0.963369},"timings_ms":{"preprocess":1.4,"wait":0.0,"inference":71.4}},{"model":"marqo-384","nsfw_score":0.11286,"scores":{"NSFW":0.11286,"SFW":0.88714},"timings_ms":{"preprocess":6.4,"wait":0.0,"inference":168.8}}],"image":{"width":687,"height":1200},"timings_ms":{"decode":24.5,"total":272.5}}}
 ```
 
 ```json

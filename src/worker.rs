@@ -16,38 +16,60 @@ use serde_json::{json, Value};
 use crate::errors::{Error, Result, ERR_INVALID_INPUT, ERR_INVALID_REQUEST};
 use crate::model::{Model, SessionConfig};
 use crate::{
-    check_size, choose_model, classify_bytes, fail, init_runtime, models_data, read_input, too_big,
-    version_data, Opts,
+    check_size, classify_image, fail, init_runtime, model_names, models_data, read_input, too_big,
+    version_data, Combine, Opts,
 };
 
 struct State {
     env: ort::environment::Environment,
     models_dir: PathBuf,
-    default_model: Option<String>,
+    default_models: Vec<String>,
+    default_combine: Combine,
     max_bytes: u64,
     sessions: SessionConfig,
     loaded: Mutex<HashMap<String, Arc<Model>>>,
 }
 
 impl State {
-    /// Returns the requested (or default) model, loading it on first use.
-    fn model(&self, requested: Option<&str>) -> Result<Arc<Model>> {
-        let name = choose_model(
-            &self.models_dir,
-            requested.or(self.default_model.as_deref()),
-        )?;
+    /// Returns a model by its resolved name, loading it on first use.
+    fn model(&self, name: &str) -> Result<Arc<Model>> {
         let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(m) = loaded.get(&name) {
+        if let Some(m) = loaded.get(name) {
             return Ok(m.clone());
         }
         let m = Arc::new(Model::load(
             &self.env,
             &self.models_dir,
-            &name,
+            name,
             self.sessions,
         )?);
-        loaded.insert(name, m.clone());
+        loaded.insert(name.to_string(), m.clone());
         Ok(m)
+    }
+
+    /// The request's `model` or `models`, else the defaults from the flags, resolved.
+    fn request_models(&self, req: &Value) -> Result<Vec<String>> {
+        let bad = |msg: &str| Error::new(ERR_INVALID_REQUEST, msg);
+        let names = match (req.get("model"), req.get("models")) {
+            (Some(_), Some(_)) => return Err(bad("send model or models, not both")),
+            (Some(_), None) => str_field(req, "model")?
+                .map(String::from)
+                .into_iter()
+                .collect(),
+            (None, Some(Value::Array(list))) if !list.is_empty() => list
+                .iter()
+                .map(|v| v.as_str().map(String::from))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| bad("models must be an array of model names"))?,
+            (None, Some(_)) => return Err(bad("models must be a non-empty array of model names")),
+            (None, None) => Vec::new(),
+        };
+        let names = if names.is_empty() {
+            &self.default_models
+        } else {
+            &names
+        };
+        model_names(&self.models_dir, names)
     }
 }
 
@@ -59,7 +81,8 @@ pub fn run(o: &Opts) -> i32 {
     let state = State {
         env,
         models_dir: o.models_dir.clone(),
-        default_model: o.model.clone(),
+        default_models: o.models.clone(),
+        default_combine: o.combine,
         max_bytes: o.max_bytes,
         sessions: o.sessions,
         loaded: Mutex::new(HashMap::new()),
@@ -198,7 +221,15 @@ fn dispatch(state: &State, req: &Value) -> Result<Value> {
     match str_field(req, "op")? {
         Some("classify") => {
             // load the model first, so a first-use load is not counted as decode time
-            let model = state.model(str_field(req, "model")?)?;
+            let models = state
+                .request_models(req)?
+                .iter()
+                .map(|name| state.model(name))
+                .collect::<Result<Vec<_>>>()?;
+            let combine = match str_field(req, "combine")? {
+                Some(c) => Combine::parse(c)?,
+                None => state.default_combine,
+            };
             let start = Instant::now();
             let bytes = match (
                 str_field(req, "file_path")?,
@@ -225,7 +256,8 @@ fn dispatch(state: &State, req: &Value) -> Result<Value> {
                 (Some(path), None) => read_input(path, state.max_bytes)?,
                 (None, Some(b64)) => decode_base64(b64, state.max_bytes)?,
             };
-            classify_bytes(&model, &bytes, start)
+            let models: Vec<&Model> = models.iter().map(|m| m.as_ref()).collect();
+            classify_image(&models, combine, &bytes, start)
         }
         Some("models") => models_data(&state.models_dir),
         Some("version") => Ok(version_data()),

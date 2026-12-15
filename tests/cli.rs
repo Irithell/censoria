@@ -159,3 +159,123 @@ fn worker_answers_every_request_by_id() {
     }
     assert_eq!(by_id("bad")["error"]["code"], "ERR_INVALID_REQUEST");
 }
+
+/// Fixtures plus `inv`: the same network with the labels swapped, so its nsfw_score is 1 - NSFW.
+fn two_models(name: &str) -> PathBuf {
+    let dir = fixtures_copy(name);
+    std::fs::create_dir_all(dir.join("inv")).unwrap();
+    std::fs::copy(dir.join("tiny/model.onnx"), dir.join("inv/model.onnx")).unwrap();
+    let mut spec: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("tiny/model.json")).unwrap()).unwrap();
+    spec["name"] = json!("inv");
+    spec["labels"] = json!(["sfw", "nsfw"]);
+    std::fs::write(dir.join("inv/model.json"), spec.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn help_lists_commands_and_flags() {
+    for args in [&["--help"][..], &["help"], &["classify", "-h"]] {
+        let out = censoria(args, Path::new(FIXTURES), None);
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout);
+        for want in [
+            "USAGE:",
+            "COMMANDS:",
+            "classify",
+            "worker",
+            "--combine",
+            "--pretty",
+            "EXAMPLES:",
+        ] {
+            assert!(text.contains(want), "{args:?} help misses {want}");
+        }
+    }
+}
+
+#[test]
+fn pretty_prints_indented_json() {
+    let out = censoria(&["models", "--pretty"], Path::new(FIXTURES), None);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("\n  \"data\""), "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["data"]["models"][0]["name"], "tiny");
+}
+
+#[test]
+fn several_models_combine_scores() {
+    let Some(lib) = runtime() else { return };
+    let dir = two_models("combine");
+    let run = |extra: &[&str]| {
+        let mut args = vec!["classify", "--ort-lib", &lib];
+        args.extend_from_slice(extra);
+        let img = image();
+        args.push(&img);
+        lines(&censoria(&args, &dir, None)).remove(0)
+    };
+    let mean = run(&["--model", "tiny,inv"]);
+    let max = run(&["--model", "tiny", "--model", "inv", "--combine", "max"]);
+    let none = run(&["--model", "inv,tiny", "--combine", "none"]);
+    let dup = run(&["--model", "tiny,tiny"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let d = &mean["data"];
+    assert_eq!(d["models"], json!(["tiny", "inv"]));
+    assert_eq!(d["combine"], "mean");
+    assert_eq!(d["nsfw_score"].as_f64().unwrap(), 0.5);
+    assert_eq!(d["image"], json!({"width": 16, "height": 16}));
+    assert_eq!(d["results"][0]["nsfw_score"].as_f64().unwrap(), NSFW);
+    assert_eq!(d["results"][1]["nsfw_score"].as_f64().unwrap(), 0.377541);
+    assert!(d["timings_ms"]["decode"].is_number());
+    assert!(d["results"][1]["timings_ms"]["inference"].is_number());
+
+    assert_eq!(max["data"]["nsfw_score"].as_f64().unwrap(), NSFW);
+    assert_eq!(none["data"]["combine"], "none");
+    assert!(none["data"].get("nsfw_score").is_none());
+    assert_eq!(none["data"]["results"][0]["model"], "inv");
+    assert_eq!(dup["error"]["code"], "ERR_INVALID_REQUEST");
+}
+
+#[test]
+fn worker_runs_several_models() {
+    let Some(lib) = runtime() else { return };
+    let dir = two_models("worker");
+    let requests = [
+        json!({"id": "mean", "op": "classify", "models": ["tiny", "inv"], "combine": "mean", "file_path": image()}),
+        json!({"id": "max", "op": "classify", "models": ["tiny", "inv"], "combine": "max", "file_path": image()}),
+        json!({"id": "default", "op": "classify", "file_path": image()}),
+        json!({"id": "both", "op": "classify", "model": "tiny", "models": ["inv"], "file_path": image()}),
+        json!({"id": "empty", "op": "classify", "models": [], "file_path": image()}),
+        json!({"id": "combine", "op": "classify", "models": ["tiny", "inv"], "combine": "avg", "file_path": image()}),
+    ];
+    let stdin: String = requests.iter().map(|r| format!("{r}\n")).collect();
+    // --model sets the worker's default: both models, combined with max
+    let out = censoria(
+        &[
+            "worker",
+            "--ort-lib",
+            &lib,
+            "--model",
+            "tiny,inv",
+            "--combine",
+            "max",
+        ],
+        &dir,
+        Some(stdin.as_bytes()),
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(out.status.success());
+    let l = lines(&out);
+    let by_id = |id: &str| l.iter().find(|v| v["id"] == id).unwrap().clone();
+    assert_eq!(by_id("mean")["data"]["nsfw_score"].as_f64().unwrap(), 0.5);
+    assert_eq!(by_id("max")["data"]["nsfw_score"].as_f64().unwrap(), NSFW);
+    assert_eq!(by_id("default")["data"]["combine"], "max");
+    assert_eq!(
+        by_id("default")["data"]["nsfw_score"].as_f64().unwrap(),
+        NSFW
+    );
+    for id in ["both", "empty", "combine"] {
+        assert_eq!(by_id(id)["error"]["code"], "ERR_INVALID_REQUEST", "{id}");
+    }
+}

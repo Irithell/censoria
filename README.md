@@ -161,10 +161,12 @@ Each `model.json` names the source of its model in `source`. Accuracy and speed 
 ```text
 censoria classify [flags] <file | ->...
 censoria worker   [flags]
-censoria models   [--models-dir <dir>]
+censoria models   [flags]
 censoria version
 censoria help
 ```
+
+`censoria --help` lists every command, flag, environment variable, and example.
 
 ### Configuration
 
@@ -172,13 +174,15 @@ The flag wins when both a flag and its environment variable are set.
 
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `--models-dir` | `CENSORIA_MODELS_DIR` | `./models` | Directory with one subdirectory per model |
-| `--model` | `CENSORIA_MODEL` | the only model in `--models-dir` | Model to use; required when `--models-dir` has more than one |
+| `--models-dir` | `CENSORIA_MODELS_DIR` | `./models`, else `models/` next to the binary | Directory with one subdirectory per model |
+| `--model` | `CENSORIA_MODEL` | the only model in `--models-dir` | Model to use; required when `--models-dir` has more than one. Repeat the flag or separate names with commas to run several models on each image |
+| `--combine` | `CENSORIA_COMBINE` | `mean` | How the `nsfw_score` of several models becomes one: `mean`, `max`, or `none` |
 | `--ort-lib` | `ORT_DYLIB_PATH` | next to the `censoria` binary | Path to the ONNX Runtime shared library |
 | `--max-bytes` | `CENSORIA_MAX_BYTES` | 26214400 | Max accepted input size in bytes; 0 disables the limit |
 | `--concurrency` | `CENSORIA_CONCURRENCY` | CPU count | Worker requests processed at once |
 | `--sessions` | `CENSORIA_SESSIONS` | 1 | ONNX Runtime sessions per model; each runs one inference at a time and adds the memory of one model |
 | `--intra-threads` | `CENSORIA_INTRA_THREADS` | 0 | ONNX Runtime threads per session; 0 uses the runtime default (one per physical core). With several sessions, keep `sessions × intra-threads` close to the number of cores |
+| `--pretty` | — | off | Pretty-print JSON output; ignored in worker mode |
 
 Supported image formats are JPEG, PNG, and WebP. The EXIF orientation is applied before classification. Images wider or taller than 16384 pixels are rejected.
 
@@ -190,7 +194,7 @@ Supported image formats are JPEG, PNG, and WebP. The EXIF orientation is applied
 cat ./photo.jpg | ./censoria classify --model open-nsfw -
 ```
 
-`classify` loads the model once and prints one JSON line per file, in input order. Formatted for readability:
+`classify` loads the model once and prints one JSON line per file, in input order (one indented object per file with `--pretty`). Formatted for readability:
 
 ```json
 {
@@ -212,6 +216,51 @@ A file that fails gets an `error` line and the other files are still processed; 
 ./censoria classify --model open-nsfw ./inbox/*.jpg | jq -r 'select(.ok and .data.nsfw_score >= 0.7) | .file'
 ```
 
+### Several Models
+
+```bash
+./censoria classify --model open-nsfw,marqo-384 ./photo.jpg
+./censoria classify --model open-nsfw --model marqo-384 --combine max ./photo.jpg
+```
+
+With more than one model, each image is decoded once and run through every model in the order given. `data.results` has the result of each model, and `data.nsfw_score` combines their `nsfw_score`:
+
+| `--combine` | `data.nsfw_score` |
+| :--- | :--- |
+| `mean` | Mean of the models' scores |
+| `max` | Highest of the models' scores |
+| `none` | Absent; read each score in `data.results` |
+
+```json
+{
+  "file": "./photo.jpg",
+  "ok": true,
+  "data": {
+    "models": ["open-nsfw", "marqo-384"],
+    "combine": "mean",
+    "nsfw_score": 0.074745,
+    "results": [
+      {
+        "model": "open-nsfw",
+        "nsfw_score": 0.036631,
+        "scores": { "nsfw": 0.036631, "sfw": 0.963369 },
+        "timings_ms": { "preprocess": 1.42, "wait": 0.0, "inference": 71.42 }
+      },
+      {
+        "model": "marqo-384",
+        "nsfw_score": 0.11286,
+        "scores": { "NSFW": 0.11286, "SFW": 0.88714 },
+        "timings_ms": { "preprocess": 6.38, "wait": 0.0, "inference": 168.83 }
+      }
+    ],
+    "image": { "width": 687, "height": 1200 },
+    "timings_ms": { "decode": 24.45, "total": 272.51 }
+  }
+}
+```
+
+If any model fails, the whole image fails with that model's error. A model name listed twice is rejected with `ERR_INVALID_REQUEST`.
+
 ### List Models
 
 ```bash
@@ -228,9 +277,10 @@ A file that fails gets an `error` line and the other files are still processed; 
 
 ```json
 {"id":"req-1","op":"classify","model":"open-nsfw","file_path":"./photo.jpg"}
+{"id":"req-2","op":"classify","models":["open-nsfw","marqo-384"],"combine":"max","file_path":"./photo.jpg"}
 ```
 
-The worker reads one JSON request per line from `stdin` and writes one JSON response per line to `stdout`. Models are loaded on the first request that uses them and stay loaded. Supported operations are `classify`, `models`, `version`, and `ping`; `classify` takes `file_path` or `image_base64` (standard Base64 with padding). Requests run concurrently and responses can arrive in a different order, even with `--concurrency 1`: send a unique `id` with every request and match responses by `id`.
+The worker reads one JSON request per line from `stdin` and writes one JSON response per line to `stdout`. Models are loaded on the first request that uses them and stay loaded. Supported operations are `classify`, `models`, `version`, and `ping`; `classify` takes `file_path` or `image_base64` (standard Base64 with padding), and `model` or `models` and `combine` (defaults: `--model` and `--combine`). Requests run concurrently and responses can arrive in a different order, even with `--concurrency 1`: send a unique `id` with every request and match responses by `id`.
 
 On `stdin` EOF the worker finishes every request already read, flushes `stdout`, and exits 0.
 
@@ -259,7 +309,7 @@ The `message` always starts with the error code. In worker mode the failing requ
 2. `data.nsfw_score`: the probability, between 0 and 1, that the model gives to its positive labels. Higher means more likely adult content.
 3. `data.scores`: the score of every label, for models with more than two labels or when you need the negative score.
 
-Scores of different models are not comparable: a threshold chosen for one model does not carry over to another. Choose a threshold per model on images like the ones your users send. As a starting point, these are the results of the bundled models on the test set described in [Benchmarks](docs/BENCHMARKS.md#accuracy):
+Scores of different models are not comparable: a threshold chosen for one model does not carry over to another. Choose a threshold per model, or per combination of models, on images like the ones your users send. As a starting point, these are the results of the bundled models on the test set described in [Benchmarks](docs/BENCHMARKS.md#accuracy):
 
 | Model | Threshold | Explicit images flagged | Safe images flagged |
 | :--- | ---: | ---: | ---: |
@@ -269,7 +319,7 @@ Scores of different models are not comparable: a threshold chosen for one model 
 | mean of both | 0.6 | 95.5% | 10.8% |
 | mean of both | 0.7 | 91.0% | 7.7% |
 
-The safe images in that set are the hard cases (gym clothes, swimwear, selfies, babies), so the rate on ordinary photos is lower.
+"Mean of both" is `--model open-nsfw,marqo-384 --combine mean`. The safe images in that set are the hard cases (gym clothes, swimwear, selfies, babies), so the rate on ordinary photos is lower.
 
 ---
 
@@ -286,6 +336,17 @@ The safe images in that set are the hard cases (gym clothes, swimwear, selfies, 
 | `data.scores` | `object` | Score of every label, in [0, 1], 6 decimals |
 | `data.image` | `object` | `width` and `height` in pixels, after the EXIF orientation |
 | `data.timings_ms` | `object` | Per-stage durations in milliseconds |
+
+### `classify` Fields with Several Models
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `data.models` | `string[]` | Names of the models, in the order they ran |
+| `data.combine` | `string` | `mean`, `max`, or `none` |
+| `data.nsfw_score` | `float` | Combined score, 6 decimals; absent with `none` |
+| `data.results` | `object[]` | One per model: `model`, `nsfw_score`, `scores`, and `timings_ms` with `preprocess`, `wait`, and `inference` |
+| `data.image` | `object` | `width` and `height` in pixels, after the EXIF orientation |
+| `data.timings_ms` | `object` | `decode` (once for all models) and `total` |
 
 ### `timings_ms` Fields
 
