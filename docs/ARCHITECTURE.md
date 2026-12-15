@@ -29,13 +29,14 @@ Terms such as model, model spec, positive labels, and runtime are defined in [Co
 
 ```text
 src/main.rs        CLI subcommand dispatch, flag and environment loading, classify orchestration
-src/worker.rs      stdio worker: stdin reader, bounded queue, thread pool, request dispatch
+src/worker.rs      stdio worker: stdin reader, bounded queue, thread pool, request dispatch, signal shutdown
+src/update.rs      censoria update: GitHub release lookup, download, checksum, file replacement with rollback
 src/errors.rs      Typed error catalog
 src/model.rs       model.json parsing and validation, SHA-256 check, ONNX Runtime session pool, postprocessing
 src/preprocess.rs  Decoding (JPEG, PNG, WebP), EXIF orientation, resize, center crop, normalization
 ```
 
-Dependencies: `ort` (`load-dynamic`, C API 31), `image` (decoders only), `fast_image_resize`, `sha2`, `serde`/`serde_json`, `lexopt`, and `base64`. All are pure Rust; the ONNX Runtime library is the only native code and is loaded at runtime.
+Dependencies: `ort` (`load-dynamic`, C API 31), `image` (decoders only), `fast_image_resize`, `sha2`, `serde`/`serde_json`, `lexopt`, `base64`, and `ctrlc` (signals). `update` adds `ureq` with `rustls` (`ring` provider, `webpki-roots` certificates), `tar` and `flate2` (Linux, macOS, Android) or `zip` (Windows). The ONNX Runtime library is loaded at runtime; it is not linked into the binary.
 
 ## Processing Pipeline (`classify`)
 
@@ -121,7 +122,16 @@ The models of one image run one after another, in the order given; one session a
 
 Line-delimited JSON over `stdin` and `stdout`. One thread reads `stdin` into a queue of `--concurrency` slots, and `--concurrency` threads take requests from it, so reading pauses while every thread is busy. Writes to `stdout` are serialized and flushed after each line. A request line longer than `--max-bytes * 4/3 + 4096` bytes (unlimited when `--max-bytes` is 0) receives an `ERR_INVALID_REQUEST` response without `id`, and the rest of that line is discarded.
 
-On `stdin` EOF the worker finishes every request already read and exits 0. `SIGINT` and `SIGTERM` end the process immediately, without responses for the requests in progress.
+On `stdin` EOF the worker finishes every request already read and exits 0.
+
+Shutdown on a signal:
+
+1. The first `SIGINT` or `SIGTERM` sets the worker to stopping. Each request is tracked from the moment its line is read until its response is written.
+2. A request taken from the queue while stopping, including one read after the signal, is answered with `ERR_SHUTTING_DOWN` without running.
+3. Running requests continue until they finish, until `--shutdown-timeout-ms` elapses (0: no limit), or until a second `SIGINT` or `SIGTERM`.
+4. Every request still tracked is answered with `ERR_SHUTTING_DOWN`, in the order it was read, and the process exits: 1 if any request received `ERR_SHUTTING_DOWN`, 0 otherwise. A running inference is not interrupted; the process ends with it, and its result is discarded.
+
+Responses are written under one lock, and a request is answered only once, so a response finished during the shutdown is dropped instead of duplicated, and no line is cut. On Windows the same applies to Ctrl+C, Ctrl+Break, and closing the console; `TerminateProcess` cannot be intercepted.
 
 ### Supported Operations
 

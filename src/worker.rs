@@ -3,17 +3,23 @@
 //! One reader thread feeds a bounded queue; `--concurrency` threads decode,
 //! preprocess and classify; stdout writes are serialized. Each model has one
 //! session behind a mutex (see `Model::run`), loaded on first use.
+//!
+//! Shutdown: EOF on stdin drains every request already read. The first SIGINT or
+//! SIGTERM answers queued requests with `ERR_SHUTTING_DOWN` and gives running ones
+//! `--shutdown-timeout-ms`; then, or on a second signal, the requests still pending
+//! get `ERR_SHUTTING_DOWN` and the process exits (1 if any request got it, else 0).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde_json::{json, Value};
 
-use crate::errors::{Error, Result, ERR_INVALID_INPUT, ERR_INVALID_REQUEST};
+use crate::errors::{Error, Result, ERR_INVALID_INPUT, ERR_INVALID_REQUEST, ERR_SHUTTING_DOWN};
 use crate::model::{Model, SessionConfig};
 use crate::{
     check_size, classify_image, fail, init_runtime, model_names, models_data, read_input, too_big,
@@ -73,6 +79,108 @@ impl State {
     }
 }
 
+/// Requests read but not yet answered, and the one stdout writer. Every response goes
+/// through `answer`, so a request is answered exactly once, by a worker or by the shutdown.
+struct Shared {
+    out: Mutex<Box<dyn Write + Send>>,
+    pending: Mutex<BTreeMap<u64, Arc<Vec<u8>>>>,
+    stopping: AtomicBool,
+    force: AtomicBool,
+    refused: AtomicBool,
+}
+
+impl Shared {
+    fn new(out: Box<dyn Write + Send>) -> Self {
+        Shared {
+            out: Mutex::new(out),
+            pending: Mutex::new(BTreeMap::new()),
+            stopping: AtomicBool::new(false),
+            force: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
+        }
+    }
+
+    fn write(out: &mut dyn Write, v: &Value) {
+        let _ = writeln!(out, "{v}");
+        let _ = out.flush();
+    }
+
+    /// A response without a request (unreadable input, oversized line).
+    fn write_unsolicited(&self, v: &Value) {
+        Self::write(&mut **self.out.lock().unwrap_or_else(|e| e.into_inner()), v);
+    }
+
+    /// Writes the response of request `seq` unless the shutdown already answered it.
+    fn answer(&self, seq: u64, v: &Value) {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.remove(&seq).is_some() {
+            if v["error"]["code"] == ERR_SHUTTING_DOWN {
+                self.refused.store(true, Ordering::Relaxed);
+            }
+            Self::write(&mut **out, v);
+        }
+    }
+
+    fn idle(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    /// Answers every pending request with `ERR_SHUTTING_DOWN` and returns the exit code.
+    /// Holds the stdout lock afterwards, so nothing is written after it.
+    fn finish(&self) -> (i32, std::sync::MutexGuard<'_, Box<dyn Write + Send>>) {
+        let mut out = self.out.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        for line in std::mem::take(&mut *pending).into_values() {
+            self.refused.store(true, Ordering::Relaxed);
+            Self::write(&mut **out, &shutting_down(&line));
+        }
+        (self.refused.load(Ordering::Relaxed) as i32, out)
+    }
+}
+
+/// `ERR_SHUTTING_DOWN` for a request line, with its `id` when the line has one.
+fn shutting_down(line: &[u8]) -> Value {
+    let id = serde_json::from_slice::<Value>(line)
+        .ok()
+        .and_then(|v| v.get("id").cloned());
+    error_response(
+        id,
+        &Error::new(ERR_SHUTTING_DOWN, "the worker is shutting down"),
+    )
+}
+
+/// Runs the shutdown on the first signal; a second one cuts the wait short.
+fn install_signal_handler(shared: &Arc<Shared>, timeout: Option<Duration>) {
+    let shared = shared.clone();
+    let signals = AtomicUsize::new(0);
+    // without a handler the worker still runs; a signal then just ends the process
+    let _ = ctrlc::set_handler(move || {
+        if signals.fetch_add(1, Ordering::SeqCst) > 0 {
+            shared.force.store(true, Ordering::SeqCst);
+            return;
+        }
+        shared.stopping.store(true, Ordering::SeqCst);
+        let shared = shared.clone();
+        // the handler thread must stay free to see the second signal
+        std::thread::spawn(move || {
+            let deadline = timeout.map(|t| Instant::now() + t);
+            // shortcut: polls every 10 ms; a condvar would wake at once, not worth it here
+            while !shared.idle()
+                && !shared.force.load(Ordering::SeqCst)
+                && deadline.is_none_or(|d| Instant::now() < d)
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let (code, _out) = shared.finish();
+            std::process::exit(code);
+        });
+    });
+}
+
 pub fn run(o: &Opts) -> i32 {
     let env = match init_runtime(&o.ort_lib) {
         Ok(e) => e,
@@ -92,13 +200,13 @@ pub fn run(o: &Opts) -> i32 {
         0 => u64::MAX - 1,
         n => n.saturating_mul(4) / 3 + 4096,
     };
-    let out = Mutex::new(std::io::stdout());
-    let write = |v: &Value| {
-        let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = writeln!(out, "{v}");
-        let _ = out.flush();
-    };
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(o.concurrency);
+    let shared = Arc::new(Shared::new(Box::new(std::io::stdout())));
+    install_signal_handler(
+        &shared,
+        (o.shutdown_timeout_ms > 0).then(|| Duration::from_millis(o.shutdown_timeout_ms)),
+    );
+    let write = |v: &Value| shared.write_unsolicited(v);
+    let (tx, rx) = mpsc::sync_channel::<(u64, Arc<Vec<u8>>)>(o.concurrency);
     let rx = Mutex::new(rx);
 
     std::thread::scope(|s| {
@@ -106,12 +214,16 @@ pub fn run(o: &Opts) -> i32 {
             s.spawn(|| loop {
                 let next = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
                 match next {
-                    Ok(line) => write(&handle(&state, &line)),
+                    Ok((seq, line)) if shared.stopping.load(Ordering::SeqCst) => {
+                        shared.answer(seq, &shutting_down(&line))
+                    }
+                    Ok((seq, line)) => shared.answer(seq, &handle(&state, &line)),
                     Err(_) => break, // reader finished and the queue is drained
                 }
             });
         }
         let mut stdin = std::io::stdin().lock();
+        let mut seq = 0u64;
         loop {
             let mut line = Vec::new();
             match (&mut stdin)
@@ -144,7 +256,14 @@ pub fn run(o: &Opts) -> i32 {
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            if tx.send(line).is_err() {
+            let line = Arc::new(line);
+            seq += 1;
+            shared
+                .pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(seq, line.clone());
+            if tx.send((seq, line)).is_err() {
                 break;
             }
         }
@@ -308,6 +427,70 @@ mod tests {
             ERR_INVALID_INPUT
         ); // URL-safe
         assert_eq!(decode_base64("", 0).unwrap_err().code, ERR_INVALID_INPUT); // empty
+    }
+
+    /// A `Write` whose bytes the test can read after handing it to `Shared`.
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+    impl Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn lines(sink: &Sink) -> Vec<Value> {
+        String::from_utf8(sink.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn every_request_is_answered_once() {
+        let sink = Sink::default();
+        let shared = Shared::new(Box::new(sink.clone()));
+        for (seq, line) in [
+            (1, &br#"{"id":"a","op":"ping"}"#[..]),
+            (2, br#"{"id":7,"op":"ping"}"#),
+            (3, b"not json"),
+        ] {
+            shared
+                .pending
+                .lock()
+                .unwrap()
+                .insert(seq, Arc::new(line.to_vec()));
+        }
+        shared.answer(1, &json!({"ok": true, "id": "a"}));
+        shared.answer(1, &json!({"ok": true, "id": "a"})); // already answered: dropped
+        assert!(!shared.idle());
+        let (code, out) = shared.finish();
+        drop(out);
+        shared.answer(2, &json!({"ok": true, "id": 7})); // finished after the shutdown: dropped
+        assert_eq!(code, 1);
+        let got = lines(&sink);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[0]["ok"], true);
+        assert_eq!(got[1]["id"], 7);
+        assert_eq!(got[1]["error"]["code"], ERR_SHUTTING_DOWN);
+        assert!(got[2].get("id").is_none());
+        assert_eq!(got[2]["error"]["code"], ERR_SHUTTING_DOWN);
+    }
+
+    #[test]
+    fn shutdown_with_nothing_pending_exits_zero() {
+        let shared = Shared::new(Box::new(Sink::default()));
+        shared
+            .pending
+            .lock()
+            .unwrap()
+            .insert(1, Arc::new(b"{}".to_vec()));
+        shared.answer(1, &json!({"ok": true}));
+        assert_eq!(shared.finish().0, 0);
     }
 
     #[test]

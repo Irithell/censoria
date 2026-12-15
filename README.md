@@ -227,6 +227,7 @@ The flag wins when both a flag and its environment variable are set.
 | `--concurrency` | `CENSORIA_CONCURRENCY` | CPU count | Worker requests processed at once |
 | `--sessions` | `CENSORIA_SESSIONS` | 1 | ONNX Runtime sessions per model; each runs one inference at a time and adds the memory of one model |
 | `--intra-threads` | `CENSORIA_INTRA_THREADS` | 0 | ONNX Runtime threads per session; 0 uses the runtime default (one per physical core). With several sessions, keep `sessions × intra-threads` close to the number of cores |
+| `--shutdown-timeout-ms` | `CENSORIA_SHUTDOWN_TIMEOUT_MS` | 10000 | Worker: time running requests get to finish after `SIGINT` or `SIGTERM`; 0 waits indefinitely |
 | `--pretty` | — | off | Pretty-print JSON output; ignored in worker mode |
 
 Supported image formats are JPEG, PNG, and WebP. The EXIF orientation is applied before classification. Images wider or taller than 16384 pixels are rejected.
@@ -328,6 +329,8 @@ If any model fails, the whole image fails with that model's error. A model name 
 The worker reads one JSON request per line from `stdin` and writes one JSON response per line to `stdout`. Models are loaded on the first request that uses them and stay loaded. Supported operations are `classify`, `models`, `version`, and `ping`; `classify` takes `file_path` or `image_base64` (standard Base64 with padding), and `model` or `models` and `combine` (defaults: `--model` and `--combine`). Requests run concurrently and responses can arrive in a different order, even with `--concurrency 1`: send a unique `id` with every request and match responses by `id`.
 
 On `stdin` EOF the worker finishes every request already read, flushes `stdout`, and exits 0.
+
+On the first `SIGINT` or `SIGTERM` the worker stops starting requests: queued requests, and requests read after the signal, receive `ERR_SHUTTING_DOWN`, while running requests continue for up to `--shutdown-timeout-ms`. When the time is up, or on a second `SIGINT` or `SIGTERM`, the requests still running receive `ERR_SHUTTING_DOWN`. Then the worker flushes `stdout` and exits 1 if any request received `ERR_SHUTTING_DOWN`, or 0 otherwise. Every request gets exactly one response, and no line is cut. On Windows, Ctrl+C, Ctrl+Break, and closing the console are handled the same way; `TerminateProcess` (Task Manager, `Child::kill`) cannot be intercepted and ends the worker at once.
 
 See [Architecture and Protocol](docs/ARCHITECTURE.md#worker-protocol-censoria-worker) for every operation, its fields, and more examples.
 

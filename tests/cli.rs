@@ -398,3 +398,185 @@ fn update_explains_api_failures() {
     assert_eq!(v["error"]["code"], "ERR_NETWORK");
     assert!(v["error"]["message"].as_str().unwrap().contains("404"));
 }
+
+/// A worker with stdin kept open, answered `ping` (so its signal handler is installed).
+#[cfg(unix)]
+struct Worker {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    out: std::io::BufReader<std::process::ChildStdout>,
+    dir: PathBuf,
+}
+
+#[cfg(unix)]
+impl Worker {
+    fn start(name: &str, args: &[&str]) -> Option<Worker> {
+        let lib = runtime()?;
+        let dir = fixtures_copy(name);
+        let mut child = Command::new(env!("CARGO_BIN_EXE_censoria"))
+            .arg("worker")
+            .args(["--ort-lib", &lib, "--models-dir"])
+            .arg(&dir)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut w = Worker {
+            child,
+            stdin,
+            out,
+            dir,
+        };
+        w.send(&json!({"id": "ready", "op": "ping"}));
+        assert_eq!(w.read()["id"], "ready");
+        Some(w)
+    }
+
+    fn send(&mut self, v: &Value) {
+        writeln!(self.stdin, "{v}").unwrap();
+    }
+
+    /// Sends a classify whose `file_path` is a FIFO, and returns once the worker is reading
+    /// it: the request runs until the returned writer gets the image (`release`) or the
+    /// process exits.
+    fn running(&mut self, id: &str) -> std::fs::File {
+        let fifo = self.dir.join(format!("{id}.fifo"));
+        assert!(Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        self.send(&json!({"id": id, "op": "classify", "file_path": fifo}));
+        // opening the write end blocks until the worker opens the read end
+        std::fs::OpenOptions::new().write(true).open(&fifo).unwrap()
+    }
+
+    fn read(&mut self) -> Value {
+        use std::io::BufRead;
+        let mut line = String::new();
+        self.out.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap_or(Value::Null)
+    }
+
+    fn signal(&self) {
+        let pid = self.child.id().to_string();
+        assert!(Command::new("kill")
+            .args(["-TERM", &pid])
+            .status()
+            .unwrap()
+            .success());
+        // let the handler set the stopping flag before the test goes on
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+
+    /// Waits for the exit; returns the exit code and the responses written after `ready`.
+    fn finish(mut self) -> (i32, Vec<Value>) {
+        use std::io::Read;
+        let status = self.child.wait().unwrap();
+        let mut rest = String::new();
+        self.out.read_to_string(&mut rest).unwrap();
+        std::fs::remove_dir_all(&self.dir).unwrap();
+        let rest = rest
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        (status.code().unwrap_or(-1), rest)
+    }
+}
+
+#[cfg(unix)]
+fn release(mut fifo: std::fs::File) {
+    fifo.write_all(&std::fs::read(image()).unwrap()).unwrap();
+}
+
+#[cfg(unix)]
+fn code_of(v: &Value) -> &str {
+    v["error"]["code"].as_str().unwrap_or("ok")
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_answers_queued_requests_and_lets_running_ones_finish() {
+    let Some(mut w) = Worker::start(
+        "sig-queue",
+        &["--concurrency", "1", "--shutdown-timeout-ms", "0"],
+    ) else {
+        return;
+    };
+    let running = w.running("running");
+    for i in 0..3 {
+        w.send(&json!({"id": format!("queued{i}"), "op": "ping"}));
+    }
+    w.signal();
+    w.send(&json!({"id": "late", "op": "ping"}));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    release(running);
+    let (code, got) = w.finish();
+    let ids: Vec<_> = got.iter().map(|v| v["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["running", "queued0", "queued1", "queued2", "late"]);
+    assert_eq!(code_of(&got[0]), "ok", "{}", got[0]);
+    for v in &got[1..] {
+        assert_eq!(code_of(v), "ERR_SHUTTING_DOWN", "{v}");
+    }
+    assert_eq!(code, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_after_requests_finished_exits_zero() {
+    let Some(mut w) = Worker::start("sig-done", &["--shutdown-timeout-ms", "0"]) else {
+        return;
+    };
+    let running = w.running("running");
+    w.signal();
+    release(running);
+    let (code, got) = w.finish();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(code_of(&got[0]), "ok", "{}", got[0]);
+    assert_eq!(code, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_timeout_refuses_the_running_request() {
+    let Some(mut w) = Worker::start("sig-timeout", &["--shutdown-timeout-ms", "50"]) else {
+        return;
+    };
+    let _running = w.running("running");
+    w.signal();
+    let (code, got) = w.finish();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0]["id"], "running");
+    assert_eq!(code_of(&got[0]), "ERR_SHUTTING_DOWN");
+    assert_eq!(code, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_on_an_idle_worker_exits_zero() {
+    let Some(w) = Worker::start("sig-idle", &[]) else {
+        return;
+    };
+    w.signal();
+    let (code, got) = w.finish();
+    assert!(got.is_empty(), "{got:?}");
+    assert_eq!(code, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn second_sigterm_stops_waiting() {
+    let Some(mut w) = Worker::start("sig-twice", &["--shutdown-timeout-ms", "0"]) else {
+        return;
+    };
+    let _running = w.running("running");
+    w.signal();
+    w.signal();
+    let (code, got) = w.finish();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(code_of(&got[0]), "ERR_SHUTTING_DOWN");
+    assert_eq!(code, 1);
+}

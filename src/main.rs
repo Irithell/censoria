@@ -76,6 +76,9 @@ FLAGS:
     --concurrency <n>       Worker requests processed at once (default: CPU count)
     --sessions <n>          ONNX Runtime sessions per model (default: 1)
     --intra-threads <n>     ONNX Runtime threads per session, 0 for the runtime default (default: 0)
+    --shutdown-timeout-ms <ms>
+                            Worker: time running requests get after SIGINT/SIGTERM, 0 waits
+                            indefinitely (default: 10000)
     --pretty                Pretty-print CLI JSON output (ignored in worker mode)
     --check                 update: only report whether a newer release exists
     -h, --help              Print this help message
@@ -90,6 +93,7 @@ ENVIRONMENT (the flag wins):
     CENSORIA_CONCURRENCY    --concurrency
     CENSORIA_SESSIONS       --sessions
     CENSORIA_INTRA_THREADS  --intra-threads
+    CENSORIA_SHUTDOWN_TIMEOUT_MS  --shutdown-timeout-ms
     GITHUB_TOKEN            update: token for the GitHub API (raises its rate limit)
     HTTPS_PROXY, NO_PROXY   update: proxy for the downloads
     SSL_CERT_FILE           update: CA bundle replacing the built-in root certificates
@@ -146,6 +150,7 @@ pub(crate) struct Opts {
     max_bytes: u64,
     concurrency: usize,
     sessions: SessionConfig,
+    shutdown_timeout_ms: u64,
     files: Vec<String>,
     check: bool,
 }
@@ -258,6 +263,7 @@ fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
             sessions: env_num("CENSORIA_SESSIONS", 1)? as usize,
             intra_threads: env_num("CENSORIA_INTRA_THREADS", 0)? as usize,
         },
+        shutdown_timeout_ms: env_num("CENSORIA_SHUTDOWN_TIMEOUT_MS", 10000)?,
         files: Vec::new(),
         check: false,
     };
@@ -281,6 +287,9 @@ fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
             }
             Long("intra-threads") => {
                 o.sessions.intra_threads = parser.value().map_err(bad)?.parse().map_err(bad)?
+            }
+            Long("shutdown-timeout-ms") => {
+                o.shutdown_timeout_ms = parser.value().map_err(bad)?.parse().map_err(bad)?
             }
             Short('h') | Long("help") => return Ok(None),
             Value(v) => o.files.push(v.string().map_err(bad)?),
