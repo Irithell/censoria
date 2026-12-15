@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ONNX Runtime loaded at runtime from `--ort-lib`, `ORT_DYLIB_PATH`, or next to the binary; models from `--models-dir`, `./models`, or `models/` next to the binary.
 - EXIF orientation applied before classification.
 - Configurable limits and tuning: `--max-bytes`, `--concurrency`, `--sessions`, and `--intra-threads`.
+- `install.sh` for Linux, macOS, and Termux: picks the archive for the platform, verifies its SHA-256, installs it, and keeps models added to `models/`.
+- `censoria update` and `update --check`: download the latest release, verify its SHA-256, and replace the installed files, restoring them if a replacement fails.
+- `version` reports the commit, build time, operating system, architecture, and release platform.
 - Release archives for Linux (amd64, arm64), macOS (arm64), Windows (amd64), and Android (arm64), each with the ONNX Runtime library and the bundled models.
 - Standardized error catalog (`ERR_*`) and documentation (`README.md`, `ARCHITECTURE.md`, `ERROR_CODES.md`, `BENCHMARKS.md`).
 

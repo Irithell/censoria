@@ -1,0 +1,44 @@
+{
+  "spec": 1,
+  "name": "open-nsfw",
+  "sha256": "864bb37bf8863564b87eb330ab8c785a79a773f4e7c43cb96db52ed8611305fa",
+  "kind": "classifier",
+  "source": "https://huggingface.co/bluefoxcreation/open-nsfw (tf2onnx port of yahoo/open_nsfw, BSD-2-Clause)",
+  "input": {
+    "name": "input:0",
+    "layout": "NHWC",
+    "resize": {
+      "mode": "exact",
+      "width": 256,
+      "height": 256,
+      "filter": "bilinear"
+    },
+    "crop": {
+      "width": 224,
+      "height": 224
+    },
+    "channel_order": "BGR",
+    "scale": 1.0,
+    "mean": [
+      104.0,
+      117.0,
+      123.0
+    ],
+    "std": [
+      1.0,
+      1.0,
+      1.0
+    ]
+  },
+  "output": {
+    "name": "outputs",
+    "activation": "none"
+  },
+  "labels": [
+    "sfw",
+    "nsfw"
+  ],
+  "positive": [
+    "nsfw"
+  ]
+}

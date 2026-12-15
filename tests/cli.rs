@@ -71,7 +71,11 @@ fn version_needs_no_runtime() {
     assert!(out.status.success());
     let v = &lines(&out)[0];
     assert_eq!(v["ok"], true);
-    assert_eq!(v["data"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        v["data"]["version"],
+        option_env!("CENSORIA_VERSION").unwrap_or("dev")
+    );
+    assert_eq!(v["data"]["update_mode"], "self");
 }
 
 #[test]
@@ -294,4 +298,103 @@ fn banner_dot_sits_over_the_i() {
             if row == &rows[4] { "|_|" } else { "| |" }
         );
     }
+}
+
+/// Serves canned HTTP responses: path -> (status, extra headers, body). Answers `n` requests.
+fn http_server(routes: Vec<(&'static str, u16, &'static str, String)>, n: usize) -> String {
+    use std::io::{BufRead, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(n) {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() <= 2 {
+                    break;
+                }
+            }
+            let path = request.split_whitespace().nth(1).unwrap_or("");
+            let (status, headers, body) = routes
+                .iter()
+                .find(|r| r.0 == path)
+                .map(|r| (r.1, r.2, r.3.clone()))
+                .unwrap_or((404, "", String::new()));
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    format!("http://{addr}")
+}
+
+fn update(args: &[&str], api: &str) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_censoria"));
+    child
+        .arg("update")
+        .args(args)
+        .env("CENSORIA_UPDATE_API", api)
+        .env("CENSORIA_UPDATE_DOWNLOAD", format!("{api}/download"))
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("https_proxy")
+        .env_remove("HTTP_PROXY")
+        .env_remove("http_proxy")
+        .env_remove("ALL_PROXY");
+    let out = child.output().unwrap();
+    lines(&out).remove(0)
+}
+
+#[test]
+fn update_check_reports_the_latest_release() {
+    let api = http_server(
+        vec![(
+            "/releases/latest",
+            200,
+            "",
+            json!({"tag_name": "v9.9.9"}).to_string(),
+        )],
+        2,
+    );
+    let v = update(&["--check"], &api);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["data"]["latest_version"], "v9.9.9");
+    // test builds are "dev" builds, which update never replaces
+    assert_eq!(v["data"]["version"], "dev");
+    assert_eq!(v["data"]["update_available"], false);
+    assert_eq!(v["data"]["reason"], "dev_build");
+
+    let v = update(&[], &api);
+    assert_eq!(v["data"]["updated"], false, "{v}");
+    assert_eq!(v["data"]["reason"], "dev_build");
+}
+
+#[test]
+fn update_explains_api_failures() {
+    let reset = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 600;
+    let limited: &'static str = Box::leak(
+        format!("X-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: {reset}\r\n").into_boxed_str(),
+    );
+    let api = http_server(vec![("/releases/latest", 403, limited, "{}".into())], 1);
+    let v = update(&["--check"], &api);
+    assert_eq!(v["error"]["code"], "ERR_NETWORK");
+    let msg = v["error"]["message"].as_str().unwrap();
+    assert!(
+        msg.contains("rate limit") && msg.contains("10 min"),
+        "{msg}"
+    );
+
+    let api = http_server(vec![], 1);
+    let v = update(&["--check"], &api);
+    assert_eq!(v["error"]["code"], "ERR_NETWORK");
+    assert!(v["error"]["message"].as_str().unwrap().contains("404"));
 }

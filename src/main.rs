@@ -3,6 +3,7 @@
 mod errors;
 mod model;
 mod preprocess;
+mod update;
 mod worker;
 
 use std::io::{Read, Write};
@@ -19,7 +20,19 @@ use errors::{
 };
 use model::{Model, SessionConfig};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The release tag, set by the release workflow; local builds are "dev" and never updated.
+const VERSION_TAG: &str = match option_env!("CENSORIA_VERSION") {
+    Some(v) => v,
+    None => "dev",
+};
+const COMMIT: &str = match option_env!("CENSORIA_COMMIT") {
+    Some(v) => v,
+    None => "unknown",
+};
+const BUILT_AT: &str = match option_env!("CENSORIA_BUILT_AT") {
+    Some(v) => v,
+    None => "unknown",
+};
 const ORT_API: u32 = 31;
 const DEFAULT_MAX_BYTES: u64 = 26_214_400;
 
@@ -46,6 +59,7 @@ COMMANDS:
     classify [flags] <file | ->...   Classify images and print one JSON result per image
     worker   [flags]                 Run persistent JSON-lines worker on stdin/stdout
     models   [flags]                 List the models found in the models directory
+    update   [--check]               Download and install the latest release (--check only reports it)
     version                          Print version information as JSON
     help                             Print this help message
 
@@ -63,6 +77,7 @@ FLAGS:
     --sessions <n>          ONNX Runtime sessions per model (default: 1)
     --intra-threads <n>     ONNX Runtime threads per session, 0 for the runtime default (default: 0)
     --pretty                Pretty-print CLI JSON output (ignored in worker mode)
+    --check                 update: only report whether a newer release exists
     -h, --help              Print this help message
     -v, --version           Print version information as JSON
 
@@ -75,6 +90,9 @@ ENVIRONMENT (the flag wins):
     CENSORIA_CONCURRENCY    --concurrency
     CENSORIA_SESSIONS       --sessions
     CENSORIA_INTRA_THREADS  --intra-threads
+    GITHUB_TOKEN            update: token for the GitHub API (raises its rate limit)
+    HTTPS_PROXY, NO_PROXY   update: proxy for the downloads
+    SSL_CERT_FILE           update: CA bundle replacing the built-in root certificates
 
 EXAMPLES:
     censoria classify ./photo.jpg
@@ -82,11 +100,12 @@ EXAMPLES:
     cat ./photo.jpg | censoria classify --model open-nsfw --pretty -
     censoria worker --model open-nsfw --concurrency 4
     censoria models --pretty
+    censoria update --check
 ";
 
 fn print_help() {
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    print!("{BANNER}\ncensoria - NSFW Image Classification with Pluggable ONNX Models\nVersion: {VERSION} ({os}/{arch})\n{HELP}");
+    print!("{BANNER}\ncensoria - NSFW Image Classification with Pluggable ONNX Models\nVersion: {VERSION_TAG} ({os}/{arch})\n{HELP}");
 }
 
 /// How several models' nsfw_score become one.
@@ -128,6 +147,7 @@ pub(crate) struct Opts {
     concurrency: usize,
     sessions: SessionConfig,
     files: Vec<String>,
+    check: bool,
 }
 
 /// Set by --pretty; only the CLI's print_line reads it, the worker writes its own lines.
@@ -185,6 +205,13 @@ fn run() -> i32 {
             }
             Err(e) => fail(&e),
         },
+        "update" => match update::run(opts.check) {
+            Ok(data) => {
+                print_line(&json!({ "ok": true, "data": data }));
+                0
+            }
+            Err(e) => fail(&e),
+        },
         "version" => {
             print_line(&json!({ "ok": true, "data": version_data() }));
             0
@@ -232,6 +259,7 @@ fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
             intra_threads: env_num("CENSORIA_INTRA_THREADS", 0)? as usize,
         },
         files: Vec::new(),
+        check: false,
     };
     let mut models_flag = Vec::new();
     while let Some(arg) = parser.next().map_err(bad)? {
@@ -242,6 +270,7 @@ fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
                 o.combine = Combine::parse(&parser.value().map_err(bad)?.string().map_err(bad)?)?
             }
             Long("pretty") => PRETTY.store(true, Ordering::Relaxed),
+            Long("check") => o.check = true,
             Long("ort-lib") => o.ort_lib = Some(parser.value().map_err(bad)?.into()),
             Long("max-bytes") => o.max_bytes = parser.value().map_err(bad)?.parse().map_err(bad)?,
             Long("concurrency") => {
@@ -289,20 +318,39 @@ fn default_models_dir() -> PathBuf {
     if cwd.is_dir() {
         return cwd;
     }
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|d| d.join("models")))
+    exe_dir()
+        .map(|d| d.join("models"))
         .filter(|d| d.is_dir())
         .unwrap_or(cwd)
+}
+
+/// Directory of the running binary, with symlinks resolved (an install links the binary
+/// into a bin directory; the library and models stay next to the real file).
+fn exe_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
+    exe.parent().map(Path::to_path_buf)
+}
+
+/// Release archive name of this build, as in `censoria-<platform>.tar.gz`.
+pub(crate) fn platform() -> String {
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        os => os,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        arch => arch,
+    };
+    format!("{os}-{arch}")
 }
 
 /// Finds the ONNX Runtime library: --ort-lib / ORT_DYLIB_PATH, else next to the binary.
 fn resolve_ort_lib(flag: &Option<PathBuf>) -> Result<PathBuf> {
     let path = match flag {
         Some(p) => p.clone(),
-        None => std::env::current_exe()
-            .ok()
-            .and_then(|exe| exe.parent().map(|d| d.join(ORT_LIB_NAME)))
+        None => exe_dir()
+            .map(|d| d.join(ORT_LIB_NAME))
             .unwrap_or_else(|| ORT_LIB_NAME.into()),
     };
     if !path.is_file() {
@@ -543,5 +591,15 @@ fn models_data(dir: &Path) -> Result<Value> {
 }
 
 fn version_data() -> Value {
-    json!({ "version": VERSION, "ort_api": ORT_API })
+    json!({
+        "version": VERSION_TAG,
+        "commit": COMMIT,
+        "built_at": BUILT_AT,
+        "rust_version": env!("CARGO_PKG_RUST_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "platform": platform(),
+        "update_mode": "self",
+        "ort_api": ORT_API,
+    })
 }

@@ -4,8 +4,7 @@
 # Local NDK linker paths (copy from config.toml.example)
 /.cargo/config.toml
 
-# Models and runtime libraries are distributed in release archives
-/models/
+# Model weights and runtime libraries are distributed in release archives
 *.onnx
 !/tests/fixtures/**/*.onnx
 *.so

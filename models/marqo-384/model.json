@@ -1,0 +1,43 @@
+{
+  "spec": 1,
+  "name": "marqo-384",
+  "sha256": "12e26e858637d617ddb5874faae897e8624ae702c2b99ffbd9c367976f0eabbe",
+  "kind": "classifier",
+  "source": "https://huggingface.co/Marqo/nsfw-image-detection-384 (timm vit_tiny_patch16_384, Apache-2.0), exported to ONNX",
+  "input": {
+    "name": "input",
+    "layout": "NCHW",
+    "resize": {
+      "mode": "shorter_side",
+      "size": 384,
+      "filter": "bicubic"
+    },
+    "crop": {
+      "width": 384,
+      "height": 384
+    },
+    "channel_order": "RGB",
+    "scale": 0.00392156862745098,
+    "mean": [
+      0.5,
+      0.5,
+      0.5
+    ],
+    "std": [
+      0.5,
+      0.5,
+      0.5
+    ]
+  },
+  "output": {
+    "name": "logits",
+    "activation": "softmax"
+  },
+  "labels": [
+    "NSFW",
+    "SFW"
+  ],
+  "positive": [
+    "NSFW"
+  ]
+}

@@ -1,0 +1,236 @@
+name: Release
+
+# A tag v* builds, smoke-tests and publishes the archives. A manual run only builds and
+# smoke-tests them (dry run, version "dev").
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  ORT_VERSION: 1.32.0
+  ORT_LICENSE_SHA256: 2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c
+  ORT_NOTICES_SHA256: d8696258afcf9df7827a5e01d6b6d55ee9b461b4e82020f5f48242deb9cc2270
+
+jobs:
+  check:
+    name: Check version and test install.sh
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Tag matches Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "${tag%%-*}" != "$cargo_version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${cargo_version}" >&2
+            exit 1
+          fi
+
+      - name: Test install.sh
+        run: sh scripts/test_install.sh ./install.sh
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux-amd64
+            os: ubuntu-22.04
+            ort: onnxruntime-linux-x64-1.32.0.tgz
+            sha256: bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+            lib: lib/libonnxruntime.so
+          - platform: linux-arm64
+            os: ubuntu-22.04-arm
+            ort: onnxruntime-linux-aarch64-1.32.0.tgz
+            sha256: 81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
+            lib: lib/libonnxruntime.so
+          - platform: darwin-arm64
+            os: macos-15
+            ort: onnxruntime-osx-arm64-1.32.0.tgz
+            sha256: 8ddca23f532b9d4fbb279ba9b08dab6c0ac94fdc9aec2eb44a1db7049216c043
+            lib: lib/libonnxruntime.dylib
+          - platform: windows-amd64
+            os: windows-latest
+            ort: onnxruntime-win-x64-1.32.0.zip
+            sha256: aaa1d04fcf86bd31e84b90bc0cbde80e632bd0720dcc5d8ba05c4fe45c09d127
+            lib: lib/onnxruntime.dll
+          - platform: android-arm64
+            os: ubuntu-22.04
+            target: aarch64-linux-android
+            ort: onnxruntime-android-1.32.0.aar
+            sha256: 8e8dbb412ed4939675a157702f0c1e3621b436a645af7f7244536ac20bfad628
+            lib: jni/arm64-v8a/libonnxruntime.so
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Download ONNX Runtime
+        run: |
+          case "${{ matrix.ort }}" in
+            *.aar) url="https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/${ORT_VERSION}/${{ matrix.ort }}" ;;
+            *) url="https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/${{ matrix.ort }}" ;;
+          esac
+          mkdir -p ort && cd ort
+          curl -fsSL -o "${{ matrix.ort }}" "$url"
+          curl -fsSL -o LICENSE "https://raw.githubusercontent.com/microsoft/onnxruntime/v${ORT_VERSION}/LICENSE"
+          curl -fsSL -o ThirdPartyNotices.txt "https://raw.githubusercontent.com/microsoft/onnxruntime/v${ORT_VERSION}/ThirdPartyNotices.txt"
+          {
+            echo "${{ matrix.sha256 }}  ${{ matrix.ort }}"
+            echo "${ORT_LICENSE_SHA256}  LICENSE"
+            echo "${ORT_NOTICES_SHA256}  ThirdPartyNotices.txt"
+          } > ort.sha256
+          if command -v sha256sum >/dev/null; then sha256sum -c ort.sha256; else shasum -a 256 -c ort.sha256; fi
+          case "${{ matrix.ort }}" in
+            *.tgz) tar -xzf "${{ matrix.ort }}" && dir="${{ matrix.ort }}" && dir="${dir%.tgz}" ;;
+            *) 7z x -bd -y -ox "${{ matrix.ort }}" >/dev/null && dir=x ;;
+          esac
+          [ -d "$dir/onnxruntime-win-x64-${ORT_VERSION}" ] && dir="$dir/onnxruntime-win-x64-${ORT_VERSION}"
+          echo "ORT_LIB=$PWD/$dir/${{ matrix.lib }}" >> "$GITHUB_ENV"
+
+      - name: Download models
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download models-v1 -R "${GITHUB_REPOSITORY}" -p '*.onnx' -D model-assets
+          for dir in models/*/; do
+            name=$(basename "$dir")
+            expected=$(sed -n 's/.*"sha256": *"\([0-9a-f]*\)".*/\1/p' "$dir/model.json")
+            mv "model-assets/${name}.onnx" "$dir/model.onnx"
+            echo "${expected}  $dir/model.onnx" > model.sha256
+            if command -v sha256sum >/dev/null; then sha256sum -c model.sha256; else shasum -a 256 -c model.sha256; fi
+          done
+
+      - name: Build
+        env:
+          RUSTFLAGS: ${{ matrix.platform == 'windows-amd64' && '-C target-feature=+crt-static' || '' }}
+        run: |
+          if [ -z "${{ matrix.target }}" ]; then
+            # before the version is stamped: tests expect a "dev" build
+            ORT_DYLIB_PATH="$ORT_LIB" cargo test --release --locked
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            export CENSORIA_VERSION="$GITHUB_REF_NAME"
+          fi
+          export CENSORIA_COMMIT=$(git rev-parse --short HEAD)
+          export CENSORIA_BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          if [ -n "${{ matrix.target }}" ]; then
+            ndk="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+            export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/aarch64-linux-android24-clang"
+            export CC_aarch64_linux_android="$ndk/aarch64-linux-android24-clang"
+            export AR_aarch64_linux_android="$ndk/llvm-ar"
+            cargo build --release --locked --target "${{ matrix.target }}"
+            echo "BIN=target/${{ matrix.target }}/release/censoria" >> "$GITHUB_ENV"
+          else
+            cargo build --release --locked
+            echo "BIN=target/release/censoria" >> "$GITHUB_ENV"
+          fi
+
+      - name: Package
+        run: |
+          name="censoria-${{ matrix.platform }}"
+          exe=""; [ "${{ matrix.platform }}" = windows-amd64 ] && exe=".exe"
+          mkdir -p "dist/$name"
+          cp "${BIN}${exe}" "dist/$name/censoria${exe}"
+          cp -L "$ORT_LIB" "dist/$name/$(basename "$ORT_LIB")"
+          cp -R models "dist/$name/models"
+          cp LICENSE-MIT LICENSE-APACHE README.md CHANGELOG.md "dist/$name/"
+          cp ort/LICENSE "dist/$name/ONNXRUNTIME-LICENSE"
+          cp ort/ThirdPartyNotices.txt "dist/$name/ONNXRUNTIME-ThirdPartyNotices.txt"
+          cd dist
+          if [ -n "$exe" ]; then
+            7z a -tzip -bd "$name.zip" "$name" >/dev/null
+          else
+            COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
+          fi
+          rm -rf "$name"
+          ls -l
+          if [ "${{ runner.os }}" = Linux ] && [ -z "${{ matrix.target }}" ]; then
+            echo "glibc floor: $(objdump -T "../$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
+          fi
+
+      - name: Smoke test the archive
+        if: matrix.target == ''
+        run: |
+          mkdir smoke && cd smoke
+          name="censoria-${{ matrix.platform }}"
+          if [ -f "../dist/$name.zip" ]; then 7z x -bd -y "../dist/$name.zip" >/dev/null; else tar -xzf "../dist/$name.tar.gz"; fi
+          unset ORT_DYLIB_PATH
+          cd "$RUNNER_TEMP"
+          bin="$GITHUB_WORKSPACE/smoke/$name/censoria"
+          "$bin" version
+          "$bin" models | grep -q '"ok":true'
+          "$bin" classify "$GITHUB_WORKSPACE/tests/fixtures/image.png" | tee out.json
+          grep -q '"nsfw_score":0.622459' out.json
+          "$bin" classify --model open-nsfw,marqo-384 "$GITHUB_WORKSPACE/tests/fixtures/image.png" | grep -q '"ok":true'
+
+      - name: Upload archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: censoria-${{ matrix.platform }}
+          path: dist/censoria-*
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download archives
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          cp install.sh dist/install.sh
+          cd dist
+          sha256sum censoria-* install.sh > checksums.sha256
+          cat checksums.sha256
+
+      - name: Attest build provenance
+        if: github.event.repository.visibility == 'public'
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            dist/censoria-*
+            dist/install.sh
+            dist/checksums.sha256
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "${GITHUB_REF_NAME}" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes ${prerelease}

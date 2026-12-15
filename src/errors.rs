@@ -9,6 +9,8 @@ pub const ERR_DECODE_FAILED: &str = "ERR_DECODE_FAILED";
 pub const ERR_MODEL_INVALID: &str = "ERR_MODEL_INVALID";
 pub const ERR_RUNTIME_MISSING: &str = "ERR_RUNTIME_MISSING";
 pub const ERR_INFERENCE_FAILED: &str = "ERR_INFERENCE_FAILED";
+pub const ERR_NETWORK: &str = "ERR_NETWORK";
+pub const ERR_UPDATE_FAILED: &str = "ERR_UPDATE_FAILED";
 
 /// An error with a stable code from the catalog above.
 #[derive(Debug, Clone, PartialEq)]

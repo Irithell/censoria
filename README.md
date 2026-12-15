@@ -69,7 +69,14 @@ Typical uses:
 
 ## Quick Start
 
-Download the archive for your platform from the [latest release](https://github.com/Irithell/censoria/releases/latest), extract it, and run `censoria` from the extracted directory:
+On Linux, macOS, or Termux:
+
+```bash
+curl -fsSL https://github.com/Irithell/censoria/releases/latest/download/install.sh | sh
+censoria classify --model open-nsfw ./photo.jpg
+```
+
+Or download the archive for your platform from the [latest release](https://github.com/Irithell/censoria/releases/latest), extract it, and run `censoria` from the extracted directory:
 
 ```bash
 tar -xzf censoria-linux-amd64.tar.gz
@@ -82,6 +89,43 @@ Each archive contains the `censoria` binary, the ONNX Runtime library, the two [
 ---
 
 ## Install
+
+### Install Script
+
+On Linux (amd64, arm64), macOS (arm64), and Android in Termux:
+
+```bash
+curl -fsSL https://github.com/Irithell/censoria/releases/latest/download/install.sh | sh
+```
+
+The script downloads the archive for your platform and `checksums.sha256`, and refuses to install when the SHA-256 does not match or when `sha256sum` and `shasum` are both missing. It extracts the archive into a directory and links `censoria` into a directory of executables:
+
+| Condition | Archive Directory | Link |
+| :--- | :--- | :--- |
+| Termux (`$PREFIX/bin` writable) | `$PREFIX/opt/censoria` | `$PREFIX/bin/censoria` |
+| `/usr/local/bin` and `/usr/local/lib` writable | `/usr/local/lib/censoria` | `/usr/local/bin/censoria` |
+| Otherwise | `~/.local/share/censoria` | `~/.local/bin/censoria` |
+
+| Variable | Effect |
+| :--- | :--- |
+| `CENSORIA_VERSION` | Release tag to install, for example `v0.1.0-rc.1`. Default: the latest stable release. |
+| `CENSORIA_INSTALL_DIR` | Archive directory |
+| `CENSORIA_BIN_DIR` | Directory of the `censoria` link |
+
+Running the script again replaces the files of the archive and keeps models you added to `models/`. On Windows, download the `.zip` archive.
+
+### Update
+
+```bash
+censoria update --check   # compare with the latest release
+censoria update           # download, verify, and replace
+```
+
+`update` downloads the archive for your platform, checks it against `checksums.sha256`, and replaces the files of the archive in the directory of the running binary: the binary, the ONNX Runtime library, the bundled models, and the license files. Models you added are kept. If replacing a file fails, the files already replaced are restored.
+
+An installed release candidate (a version with `-`, such as `v0.1.0-rc.1`) updates to the newest release, including other candidates; a stable version updates only to the latest stable release. A binary built from source reports version `dev` and is never replaced (`"reason": "dev_build"`).
+
+`update` uses the GitHub API, which allows 60 requests per hour without authentication. Set `GITHUB_TOKEN` to raise the limit; it is sent only to `api.github.com`. `HTTPS_PROXY`, `NO_PROXY`, and `SSL_CERT_FILE` (a PEM bundle that replaces the built-in root certificates) are honored.
 
 ### Release Archives
 
@@ -162,6 +206,7 @@ Each `model.json` names the source of its model in `source`. Accuracy and speed 
 censoria classify [flags] <file | ->...
 censoria worker   [flags]
 censoria models   [flags]
+censoria update   [--check]
 censoria version
 censoria help
 ```
@@ -358,11 +403,31 @@ Scores of different models are not comparable: a threshold chosen for one model 
 | `inference` | `float` | Time spent running the model and reading its output |
 | `total` | `float` | Total time for the image, from reading to the scores |
 
+### `update` Fields
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `version` | `string` | Installed version (`--check`, or when nothing was updated) |
+| `latest_version` | `string` | Newest release available to this version |
+| `update_available` | `bool` | `--check` only |
+| `updated` | `bool` | Without `--check`: whether files were replaced |
+| `reason` | `string` | Why there is no update: `up_to_date`, `newer_than_latest`, `dev_build`, or `unrecognized_latest` |
+| `previous_version` | `string` | After an update |
+| `new_version` | `string` | After an update |
+| `path` | `string` | After an update: the binary that was replaced |
+
 ### `version` Fields
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `version` | `string` | `censoria` version |
+| `version` | `string` | Release tag (`v0.1.0`), or `dev` for a build from source |
+| `commit` | `string` | Git commit of the build, or `unknown` |
+| `built_at` | `string` | Build time in UTC (RFC 3339), or `unknown` |
+| `rust_version` | `string` | Minimum Rust version of the source |
+| `os` | `string` | Operating system (`linux`, `macos`, `windows`, `android`) |
+| `arch` | `string` | CPU architecture (`x86_64`, `aarch64`) |
+| `platform` | `string` | Release archive name suffix (`linux-amd64`, `darwin-arm64`, ...) |
+| `update_mode` | `string` | `self`: `censoria update` replaces the installed files |
 | `ort_api` | `int` | ONNX Runtime C API version the binary requires from the runtime library |
 
 ---
