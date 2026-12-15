@@ -131,7 +131,7 @@ Shutdown on a signal:
 3. Running requests continue until they finish, until `--shutdown-timeout-ms` elapses (0: no limit), or until a second `SIGINT` or `SIGTERM`.
 4. Every request still tracked is answered with `ERR_SHUTTING_DOWN`, in the order it was read, and the process exits: 1 if any request received `ERR_SHUTTING_DOWN`, 0 otherwise. A running inference is not interrupted; the process ends with it, and its result is discarded.
 
-Responses are written under one lock, and a request is answered only once, so a response finished during the shutdown is dropped instead of duplicated, and no line is cut. On Windows the same applies to Ctrl+C, Ctrl+Break, and closing the console; `TerminateProcess` cannot be intercepted.
+Responses are written under one lock, and a request is answered only once, so a response finished during the shutdown is dropped instead of duplicated, and no line is cut. The reader blocks while the queue (`--concurrency` entries) is full, so lines still unread in `stdin` when the process exits get no response. On Windows the same applies to Ctrl+C, Ctrl+Break, and closing the console; `TerminateProcess` cannot be intercepted.
 
 ### Supported Operations
 

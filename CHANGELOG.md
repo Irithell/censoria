@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CLI subcommands `classify`, `models`, and `version`, each printing structured JSON.
 - `classify` for JPEG, PNG, and WebP images from files or `stdin`, with one JSON line per file, the score of every label, `nsfw_score`, image size, and per-stage timings.
 - Several models per image (`--model a,b`, or `models` in the worker): one decode, the result of each model, and a combined `nsfw_score` (`--combine mean`, `max`, or `none`).
-- Graceful worker shutdown: on `SIGINT` or `SIGTERM`, queued requests receive `ERR_SHUTTING_DOWN` and running ones get `--shutdown-timeout-ms` (default 10 s) to finish; a second signal stops at once. Every request gets exactly one response.
+- Graceful worker shutdown: on `SIGINT` or `SIGTERM`, queued requests receive `ERR_SHUTTING_DOWN` and running ones get `--shutdown-timeout-ms` (default 10 s) to finish; a second signal stops at once. Every request read gets exactly one response.
 - `--pretty` for indented CLI output, and a full help screen (`censoria --help`).
 - `worker` mode: concurrent line-delimited JSON over `stdin` and `stdout` (`classify`, `models`, `version`, `ping`), with images sent as `file_path` or `image_base64`, and no network ports.
 - Swappable ONNX models: a directory with `model.onnx` and `model.json` describing preprocessing (resize, crop, normalization, channel order, tensor layout) and labels, validated on load, with an optional SHA-256 check of `model.onnx`.
