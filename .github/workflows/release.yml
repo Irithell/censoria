@@ -111,13 +111,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download models-v1 -R "${GITHUB_REPOSITORY}" -p '*.onnx' -D model-assets
+          gh release download models -R "${GITHUB_REPOSITORY}" -D model-assets
+          sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+          (cd model-assets && sha -c checksums.sha256)
           for dir in models/*/; do
             name=$(basename "$dir")
             expected=$(sed -n 's/.*"sha256": *"\([0-9a-f]*\)".*/\1/p' "$dir/model.json")
-            mv "model-assets/${name}.onnx" "$dir/model.onnx"
-            echo "${expected}  $dir/model.onnx" > model.sha256
-            if command -v sha256sum >/dev/null; then sha256sum -c model.sha256; else shasum -a 256 -c model.sha256; fi
+            # newest package whose weights match model.json
+            for pkg in $(ls model-assets/"${name}"-v*.tar.gz | sort -rV); do
+              rm -rf model-tmp && mkdir model-tmp && tar -xzf "$pkg" -C model-tmp
+              if [ "$(sha model-tmp/"${name}"/model.onnx | cut -d' ' -f1)" = "$expected" ]; then
+                mv model-tmp/"${name}"/model.onnx "$dir/model.onnx" && echo "${name}: $(basename "$pkg")"
+                break
+              fi
+            done
+            [ -f "$dir/model.onnx" ] || { echo "no package matches ${name}/model.json" >&2; exit 1; }
           done
 
       - name: Build
@@ -229,7 +237,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # explicit: GitHub's own rule made the models-v1 release "Latest" once
+          # explicit: GitHub's own rule once made a model release "Latest"
           flags="--latest"
           case "${GITHUB_REF_NAME}" in *-*) flags="--prerelease --latest=false" ;; esac
           gh release create "${GITHUB_REF_NAME}" dist/* \

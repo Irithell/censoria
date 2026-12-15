@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(compare_versions("v1.0.0", "v0.99.99"), Some(Greater));
         assert_eq!(compare_versions("v0.1", "v0.1.0"), None);
         assert_eq!(compare_versions("0.1.0", "v0.1.0"), None);
-        assert_eq!(compare_versions("models-v1", "v0.1.0"), None);
+        assert_eq!(compare_versions("models", "v0.1.0"), None);
     }
 
     #[test]

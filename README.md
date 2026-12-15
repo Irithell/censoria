@@ -187,6 +187,25 @@ Take `jni/arm64-v8a/libonnxruntime.so` from the [`onnxruntime-android`](https://
 
 Each `model.json` names the source of its model in `source`. Accuracy and speed of both models are in [Benchmarks](docs/BENCHMARKS.md).
 
+### Model Packages
+
+The release archives already include the bundled models. A build from source, or an install that lost a model, gets them from the [`models`](https://github.com/Irithell/censoria/releases/tag/models) release:
+
+| Package | Contents |
+| :--- | :--- |
+| `open-nsfw-v1.tar.gz` | `open-nsfw/` with `model.json`, `model.onnx`, `LICENSE` |
+| `marqo-384-v1.tar.gz` | `marqo-384/` with `model.json`, `model.onnx`, `LICENSE` |
+| `checksums.sha256` | SHA-256 of every package |
+
+Download a package and extract it into the models directory:
+
+```bash
+curl -fsSLO https://github.com/Irithell/censoria/releases/download/models/open-nsfw-v1.tar.gz
+tar -xzf open-nsfw-v1.tar.gz -C models/
+```
+
+A new version of a model's weights is published as a new package (`-v2`, ...) next to the old one.
+
 ### Adding a Model
 
 1. Export the model to ONNX with a batch size of 1 and one image input.
