@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-29
+
 ### Added
 
 - Categories: with `"spec": 2`, `model.json` has `categories` (for example `{"nsfw": [...], "gore": [...]}`) instead of `positive`. `spec` 1 is still valid and means `nsfw` only. `v0.1.0` rejects `spec` 2 models.
@@ -51,5 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release archives for Linux (amd64, arm64), macOS (arm64), Windows (amd64), and Android (arm64), each with the ONNX Runtime library and the bundled models.
 - Standardized error catalog (`ERR_*`) and documentation (`README.md`, `ARCHITECTURE.md`, `ERROR_CODES.md`, `BENCHMARKS.md`).
 
-[Unreleased]: https://github.com/Irithell/censoria/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Irithell/censoria/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Irithell/censoria/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Irithell/censoria/releases/tag/v0.1.0

@@ -273,6 +273,8 @@ fn doctor_loads_every_model() {
     let ok = censoria(&["doctor", "--ort-lib", &lib], &dir, None);
     std::fs::write(dir.join("inv/model.onnx"), "broken").unwrap();
     let broken = censoria(&["doctor", "--ort-lib", &lib], &dir, None);
+    std::fs::write(dir.join("inv/model.json"), "{}").unwrap();
+    let bad_spec = censoria(&["doctor", "--ort-lib", &lib], &dir, None);
     let no_runtime = censoria(&["doctor", "--ort-lib", "missing.so"], &dir, None);
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(ok.status.success());
@@ -283,6 +285,8 @@ fn doctor_loads_every_model() {
     assert_eq!(e["code"], "ERR_MODEL_INVALID");
     assert!(e["message"].as_str().unwrap().contains("1 of 2"), "{e}");
     assert_eq!(broken.status.code(), Some(1));
+    let e = &lines(&bad_spec)[0]["error"]["message"];
+    assert!(e.as_str().unwrap().contains("model.json of inv"), "{e}");
     assert_eq!(
         lines(&no_runtime)[0]["error"]["code"],
         "ERR_RUNTIME_MISSING"
