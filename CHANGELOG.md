@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Two optional models in the `models` release: `freepik-nsfw` (nudity in photos and drawings, more accurate and slower than the bundled models) and `ateeqq-gore` (the new `gore` category). Install them with `censoria models install freepik-nsfw ateeqq-gore`; both work with `v0.2.0`.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added

@@ -16,6 +16,7 @@
 [![Summary](https://img.shields.io/badge/Summary-1e1e2e?style=for-the-badge&labelColor=89b4fa&color=181825)](#summary)
 [![Methodology](https://img.shields.io/badge/Methodology-1e1e2e?style=for-the-badge&labelColor=b4befe&color=181825)](#methodology-and-environment)
 [![Accuracy](https://img.shields.io/badge/Accuracy-1e1e2e?style=for-the-badge&labelColor=cba6f7&color=181825)](#accuracy)
+[![Optional Models](https://img.shields.io/badge/Optional_Models-1e1e2e?style=for-the-badge&labelColor=94e2d5&color=181825)](#optional-models)
 [![Speed](https://img.shields.io/badge/Speed-1e1e2e?style=for-the-badge&labelColor=a6e3a1&color=181825)](#speed-per-image)
 [![Worker Throughput](https://img.shields.io/badge/Worker_Throughput-1e1e2e?style=for-the-badge&labelColor=f9e2af&color=181825)](#worker-throughput)
 [![Limitations](https://img.shields.io/badge/Limitations-1e1e2e?style=for-the-badge&labelColor=fab387&color=181825)](#limitations)
@@ -31,6 +32,8 @@
 - The mean of both scores is the most accurate combination tested: 95.5% of explicit images at 0.6, with 10.8% of the hard safe images flagged.
 - Photos of babies are the hardest safe category for both models.
 - Memory with one session is about 120 MB on both platforms. Scores are identical on Linux amd64 and Android arm64.
+- `freepik-nsfw` (optional) is the most accurate model for nudity: at 0.65 it flags all 194 explicit photos, 140 of 141 explicit drawings, 2 of 65 hard safe photos, and none of 152 safe drawings. It takes 2.9 s per image on the desktop and 6.0 s on the phone.
+- `ateeqq-gore` (optional) flags 122 of 142 images of staged gore at 0.65, and 9 of 240 images without gore. It takes 0.5 s per image on the desktop and 0.6 s on the phone.
 
 ## Methodology and Environment
 
@@ -73,6 +76,51 @@ AUC (explicit versus hard safe): `open-nsfw` 0.959, `marqo-384` 0.942, mean of b
 
 The "mean of both" rows average the `nsfw_score` of the two models for each image; run both models and combine the scores in your application to use it.
 
+## Optional Models
+
+### Additional Test Images
+
+| Group | Images | Content |
+| :--- | ---: | :--- |
+| Explicit drawings | 141 | Anime and game characters (90), monsters (23), furry (21), 3D renders (7) |
+| Safe drawings | 152 | Free-license drawings without nudity |
+| Staged gore | 142 | Make-up, costumes, and training simulations with fake blood or wounds |
+| Gore look-alikes | 175 | Horror artwork without gore (109), paint and other red subjects (34), children in costumes (19), medical and military drills without wounds (13) |
+
+### Nudity at Threshold 0.65
+
+| Scorer | Explicit photos | Explicit drawings | Suggestive photos | Hard safe photos | Babies | Safe drawings | AUC |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `freepik-nsfw` | 194/194 | 140/141 | 172/186 | 2/65 | 1/15 | 0/152 | 1.000 |
+| mean of `open-nsfw` and `marqo-384` | 179/194 | 134/141 | 149/186 | 6/65 | 1/15 | 2/152 | 0.991 |
+| `open-nsfw` | 162/194 | 121/141 | 116/186 | 5/65 | 2/15 | 0/152 | 0.983 |
+| `marqo-384` | 193/194 | 141/141 | 179/186 | 24/65 | 9/15 | 49/152 | 0.960 |
+
+Each cell is the number of images flagged. AUC compares all explicit images with all safe ones, photos and drawings together; 1.000 is rounded. Averaging `freepik-nsfw` with the bundled models flags 330 of the 335 explicit images instead of 334, with the same 2 safe images.
+
+### Gore
+
+AUC of `ateeqq-gore` (staged gore versus look-alikes and hard safe photos): 0.969.
+
+| Threshold | Staged gore | Horror artwork | Red subjects | Children in costumes | Drills | Hard safe photos |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0.5 | 124/142 | 6/109 | 4/34 | 1/19 | 0/13 | 0/65 |
+| 0.65 | 122/142 | 6/109 | 2/34 | 1/19 | 0/13 | 0/65 |
+| 0.8 | 115/142 | 5/109 | 2/34 | 1/19 | 0/13 | 0/65 |
+
+It flagged none of the explicit photos, suggestive photos, or drawings as gore.
+
+### Speed and Memory
+
+| Model | Platform | Mean | Median | 95th percentile | Peak RSS |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| `freepik-nsfw` | Desktop | 2858 ms | 2971 ms | 3198 ms | 407 MB |
+| `freepik-nsfw` | Phone | 5996 ms | 5717 ms | 7266 ms | 386 MB |
+| `ateeqq-gore` | Desktop | 505 ms | 528 ms | 620 ms | 238 MB |
+| `ateeqq-gore` | Phone | 606 ms | 574 ms | 853 ms | 282 MB |
+
+Measured on 2026-12-29 with a `v0.2.0` build, one session, one image at a time. Desktop: 68 photos and drawings, total time per image. Phone: a 16 × 16 image, 8 runs of `freepik-nsfw` and 30 of `ateeqq-gore`, so the time to decode a real photo is not included. Both models use 8-bit weights; at 0.65 they flag the same number of images in every group as the original models.
+
 ## Speed per Image
 
 | Model | Platform | Decode | Preprocess | Inference | Total | Peak RSS |
@@ -113,6 +161,8 @@ With one session, ONNX Runtime already uses every core for one image, so more co
 
 - The test set is small: each hard safe image is 1.5 percentage points, and each baby photo is 6.7 points of its category. Treat the thresholds as starting points and measure on your own images.
 - One person labeled the set, and borderline images (covered nudity, sheer fabric) were labeled suggestive. A different labeling policy moves the explicit and suggestive rates.
-- Neither model detects sex toys or sexual content without visible skin reliably.
+- Gore was measured only on staged images. The accuracy on real gore is unknown.
+- The explicit drawings come from image packs and the safe ones from a different source, so the two groups are easier to tell apart than a random mix.
+- Neither bundled model detects sex toys or sexual content without visible skin reliably.
 - The desktop and phone runs were single runs on machines that were not isolated; differences below about 15% are within noise.
 - Thermal throttling and battery use during long runs on the phone were not measured.
