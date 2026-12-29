@@ -1,10 +1,9 @@
 //! `censoria update`: replaces the installed release archive with the latest release.
 //!
-//! The flow follows sonik's updater: query the GitHub release API, compare versions,
-//! download `checksums.sha256` and the archive, check the SHA-256, then swap the files.
-//! Unlike sonik, a release is an archive (binary, ONNX Runtime library, models), so every
-//! file of the archive is replaced in the directory of the running binary; files that are
-//! not in the archive (models the user added) are left alone.
+//! Queries the GitHub release API, compares versions, downloads `checksums.sha256` and the
+//! archive, checks the SHA-256, then swaps the files. A release is an archive (binary, ONNX
+//! Runtime library, models), so every file of the archive is replaced in the directory of
+//! the running binary; files that are not in the archive (models the user added) are left alone.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -268,7 +267,7 @@ fn parse_version(v: &str) -> Option<([u64; 3], &str)> {
 
 /// Compares two version tags; None when either does not parse. A pre-release is lower
 /// than the release of the same core.
-/// shortcut: pre-release suffixes compare as whole strings (rc.10 < rc.9), as in sonik;
+/// shortcut: pre-release suffixes compare as whole strings (rc.10 < rc.9);
 /// compare numeric parts if tags ever reach rc.10.
 pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering::*;
@@ -411,7 +410,7 @@ mod tests {
     use std::cmp::Ordering::*;
 
     #[test]
-    fn versions_compare_like_sonik() {
+    fn versions_compare_by_core_then_prerelease() {
         assert_eq!(compare_versions("v0.1.1", "v0.1.0"), Some(Greater));
         assert_eq!(compare_versions("v0.1.0", "v0.1.0-rc.1"), Some(Greater));
         assert_eq!(

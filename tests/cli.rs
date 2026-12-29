@@ -179,7 +179,7 @@ fn two_models(name: &str) -> PathBuf {
 
 #[test]
 fn help_lists_commands_and_flags() {
-    for args in [&["--help"][..], &["help"], &["classify", "-h"]] {
+    for args in [&["--help"][..], &["help"], &[]] {
         let out = censoria(args, Path::new(FIXTURES), None);
         assert!(out.status.success());
         let text = String::from_utf8_lossy(&out.stdout);
@@ -195,6 +195,137 @@ fn help_lists_commands_and_flags() {
             assert!(text.contains(want), "{args:?} help misses {want}");
         }
     }
+}
+
+#[test]
+fn command_help_lists_only_its_flags() {
+    let out = censoria(&["update", "-h"], Path::new(FIXTURES), None);
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.contains("--check") && text.contains("--pretty"),
+        "{text}"
+    );
+    assert!(!text.contains("--model"), "{text}");
+    let out = censoria(&["frob", "-h"], Path::new(FIXTURES), None);
+    assert_eq!(lines(&out)[0]["error"]["code"], "ERR_INVALID_REQUEST");
+}
+
+/// Every flag in the help must be accepted by the parser.
+#[test]
+fn documented_flags_are_accepted() {
+    let help = censoria(&["help"], Path::new(FIXTURES), None);
+    let text = String::from_utf8_lossy(&help.stdout).into_owned();
+    let flags = text.split("ENVIRONMENT").next().unwrap().lines();
+    let flags: Vec<&str> = flags.filter_map(|l| l.strip_prefix("    --")).collect();
+    assert_eq!(flags.len(), 12, "{flags:?}");
+    for line in flags {
+        let mut words = line.split_whitespace();
+        let flag = format!("--{}", words.next().unwrap());
+        let value = match words.next() {
+            Some("<mode>") => Some("max"),
+            Some(w) if w.starts_with('<') => Some("1"),
+            _ => None,
+        };
+        let mut args = vec!["version", &flag];
+        args.extend(value);
+        let out = censoria(&args, Path::new(FIXTURES), None);
+        assert!(out.status.success(), "{args:?}");
+    }
+}
+
+#[test]
+fn flags_go_before_the_command_too() {
+    let out = censoria(&["--pretty", "models"], Path::new(FIXTURES), None);
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\n  \"data\""));
+    for args in [&["--pretty", "-v"][..], &["--version"]] {
+        let out = censoria(args, Path::new(FIXTURES), None);
+        assert!(out.status.success(), "{args:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("update_mode"));
+    }
+    let out = censoria(&["--pretty"], Path::new(FIXTURES), None);
+    assert_eq!(out.status.code(), Some(1));
+}
+
+#[test]
+fn completions_print_a_script_per_shell() {
+    for shell in ["bash", "zsh", "fish"] {
+        let out = censoria(&["completions", shell], Path::new(FIXTURES), None);
+        assert!(out.status.success());
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("classify worker models doctor"), "{text}");
+        assert!(!text.contains("@COMMANDS@"));
+    }
+    let out = censoria(&["completions", "tcsh"], Path::new(FIXTURES), None);
+    assert_eq!(lines(&out)[0]["error"]["code"], "ERR_INVALID_REQUEST");
+}
+
+#[test]
+fn update_rejects_arguments_before_any_request() {
+    let v = update(&["now"], "http://127.0.0.1:1");
+    assert_eq!(v["error"]["code"], "ERR_INVALID_REQUEST");
+}
+
+#[test]
+fn doctor_loads_every_model() {
+    let Some(lib) = runtime() else { return };
+    let dir = two_models("doctor");
+    let ok = censoria(&["doctor", "--ort-lib", &lib], &dir, None);
+    std::fs::write(dir.join("inv/model.onnx"), "broken").unwrap();
+    let broken = censoria(&["doctor", "--ort-lib", &lib], &dir, None);
+    let no_runtime = censoria(&["doctor", "--ort-lib", "missing.so"], &dir, None);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(ok.status.success());
+    let data = &lines(&ok)[0]["data"];
+    assert_eq!(data["runtime_path"], json!(lib));
+    assert_eq!(data["models"][1]["name"], "tiny");
+    let e = &lines(&broken)[0]["error"];
+    assert_eq!(e["code"], "ERR_MODEL_INVALID");
+    assert!(e["message"].as_str().unwrap().contains("1 of 2"), "{e}");
+    assert_eq!(broken.status.code(), Some(1));
+    assert_eq!(
+        lines(&no_runtime)[0]["error"]["code"],
+        "ERR_RUNTIME_MISSING"
+    );
+}
+
+#[test]
+fn classify_expands_directories() {
+    let Some(lib) = runtime() else { return };
+    let dir = fixtures_copy("dirs");
+    let inbox = dir.join("inbox");
+    std::fs::create_dir_all(inbox.join("sub")).unwrap();
+    std::fs::create_dir_all(dir.join("empty")).unwrap();
+    for f in ["b.PNG", "a.png", "sub/c.png"] {
+        std::fs::copy(image(), inbox.join(f)).unwrap();
+    }
+    std::fs::write(inbox.join("notes.txt"), "not an image").unwrap();
+    let path = |p: &Path| p.display().to_string();
+    let run = |args: &[&str]| {
+        let mut all = vec!["classify", "--ort-lib", &lib];
+        all.extend_from_slice(args);
+        let out = censoria(&all, &dir, None);
+        (out.status.code(), lines(&out))
+    };
+    let (_, flat) = run(&[&path(&inbox)]);
+    let (_, deep) = run(&["--recursive", &path(&inbox), &image()]);
+    let (code, empty) = run(&[&path(&dir.join("empty"))]);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let files = |l: &[Value]| -> Vec<String> {
+        l.iter()
+            .map(|v| {
+                assert_eq!(v["ok"], true, "{v}");
+                v["file"].as_str().unwrap().to_string()
+            })
+            .collect()
+    };
+    let (a, b) = (path(&inbox.join("a.png")), path(&inbox.join("b.PNG")));
+    let c = path(&inbox.join("sub").join("c.png"));
+    assert_eq!(files(&flat), [a.clone(), b.clone()]);
+    assert_eq!(files(&deep), [a, b, c, image()]);
+    assert_eq!(code, Some(1));
+    assert_eq!(empty[0]["error"]["code"], "ERR_INVALID_INPUT");
 }
 
 #[test]
@@ -239,6 +370,69 @@ fn several_models_combine_scores() {
     assert!(none["data"].get("nsfw_score").is_none());
     assert_eq!(none["data"]["results"][0]["model"], "inv");
     assert_eq!(dup["error"]["code"], "ERR_INVALID_REQUEST");
+}
+
+/// `two_models` plus `gore`: the same network as a spec 2 model that only covers gore.
+fn with_gore(name: &str) -> PathBuf {
+    let dir = two_models(name);
+    std::fs::create_dir_all(dir.join("gore")).unwrap();
+    std::fs::copy(dir.join("tiny/model.onnx"), dir.join("gore/model.onnx")).unwrap();
+    let mut spec: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("tiny/model.json")).unwrap()).unwrap();
+    spec["spec"] = json!(2);
+    spec["name"] = json!("gore");
+    spec["labels"] = json!(["gore", "safe"]);
+    spec.as_object_mut().unwrap().remove("positive");
+    spec["categories"] = json!({"gore": ["gore"]});
+    std::fs::write(dir.join("gore/model.json"), spec.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn categories_combine_only_the_models_that_declare_them() {
+    let listed = with_gore("categories-list");
+    let models = lines(&censoria(&["models"], &listed, None)).remove(0)["data"]["models"].take();
+    std::fs::remove_dir_all(&listed).unwrap();
+    assert_eq!(models[0]["categories"], json!({"gore": ["gore"]}));
+    assert_eq!(models[0]["positive"], Value::Null);
+    assert_eq!(models[2]["categories"], json!({"nsfw": ["nsfw"]}));
+    assert_eq!(models[2]["positive"], json!(["nsfw"]));
+
+    let Some(lib) = runtime() else { return };
+    let dir = with_gore("categories");
+    let run = |names: &str, combine: &str| {
+        let img = image();
+        let args = [
+            "classify",
+            "--ort-lib",
+            &lib,
+            "--model",
+            names,
+            "--combine",
+            combine,
+            &img,
+        ];
+        lines(&censoria(&args, &dir, None)).remove(0)["data"].take()
+    };
+    let mixed = run("tiny,inv,gore", "mean");
+    let max = run("tiny,inv,gore", "max");
+    let none = run("tiny,gore", "none");
+    let gore = run("gore", "mean");
+    let tiny = run("tiny", "mean");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // the gore score must not move the nsfw mean
+    assert_eq!(mixed["nsfw_score"], 0.5);
+    assert_eq!(mixed["category_scores"], json!({"gore": NSFW, "nsfw": 0.5}));
+    assert_eq!(mixed["results"][2]["nsfw_score"], Value::Null);
+    assert_eq!(max["category_scores"], json!({"gore": NSFW, "nsfw": NSFW}));
+    assert!(none.get("category_scores").is_none() && none.get("nsfw_score").is_none());
+    assert_eq!(none["results"][1]["category_scores"], json!({"gore": NSFW}));
+    // no model covers nudity: present and null, not 0
+    assert_eq!(gore.get("nsfw_score"), Some(&Value::Null));
+    assert_eq!(gore["category_scores"], json!({"gore": NSFW}));
+    assert_eq!(tiny["nsfw_score"], NSFW);
+    assert_eq!(tiny["category_scores"], json!({"nsfw": NSFW}));
 }
 
 #[test]

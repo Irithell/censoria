@@ -19,12 +19,11 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use serde_json::{json, Value};
 
+use crate::classify::{check_size, classify_image, init_runtime, model_names, read_input, too_big};
+use crate::config::{Combine, Opts};
 use crate::errors::{Error, Result, ERR_INVALID_INPUT, ERR_INVALID_REQUEST, ERR_SHUTTING_DOWN};
 use crate::model::{Model, SessionConfig};
-use crate::{
-    check_size, classify_image, fail, init_runtime, model_names, models_data, read_input, too_big,
-    version_data, Combine, Opts,
-};
+use crate::{fail, models_data, version_data};
 
 struct State {
     env: ort::environment::Environment,

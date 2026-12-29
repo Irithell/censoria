@@ -23,12 +23,15 @@
 
 ---
 
-Terms such as model, model spec, positive labels, and runtime are defined in [Concepts](../README.md#concepts).
+Terms such as model, model spec, category, and runtime are defined in [Concepts](../README.md#concepts).
 
 ## Source Layout
 
 ```text
-src/main.rs        CLI subcommand dispatch, flag and environment loading, classify orchestration
+src/main.rs        CLI subcommand dispatch, help screen, models, doctor, and version
+src/config.rs      Flag and environment loading
+src/classify.rs    Runtime and model selection, input reading, directory expansion, classify orchestration
+src/completions.rs Shell completion scripts (bash, zsh, fish)
 src/worker.rs      stdio worker: stdin reader, bounded queue, thread pool, request dispatch, signal shutdown
 src/update.rs      censoria update: GitHub release lookup, download, checksum, file replacement with rollback
 src/errors.rs      Typed error catalog
@@ -59,10 +62,10 @@ Dependencies: `ort` (`load-dynamic`, C API 31), `image` (decoders only), `fast_i
 [ONNX Runtime session]  input and output selected by the names in model.json
         │
         ▼
-[postprocess]  optional softmax, score per label, nsfw_score = sum of positive labels
+[postprocess]  optional softmax, score per label, category score = sum of the labels of each category
         │
         ▼  with several models: preprocess → session → postprocess again per model, on the same decoded image
-[combine]  nsfw_score = mean or max of the models' nsfw_score, or none
+[combine]  per category: mean or max of the models that declare it, or none
 ```
 
 The models of one image run one after another, in the order given; one session already uses every core, so running them at once would add memory without speed. The CLI loads the models once per process and classifies the files one after another. The worker keeps every model it has used loaded between requests.
@@ -79,7 +82,7 @@ The models of one image run one after another, in the order given; one session a
 
 ```json
 {
-  "spec": 1,
+  "spec": 2,
   "name": "marqo-384",
   "sha256": "<SHA-256 of model.onnx>",
   "kind": "classifier",
@@ -96,13 +99,13 @@ The models of one image run one after another, in the order given; one session a
   },
   "output": { "name": "logits", "activation": "softmax" },
   "labels": ["NSFW", "SFW"],
-  "positive": ["NSFW"]
+  "categories": { "nsfw": ["NSFW"] }
 }
 ```
 
 | Field | Values | Rule |
 | :--- | :--- | :--- |
-| `spec` | `1` | Format version of `model.json`. Required. |
+| `spec` | `1`, `2` | Format version of `model.json`. Required. `1` has `positive`, `2` has `categories`. |
 | `name` | `string` | Must equal the directory name. |
 | `sha256` | 64 hex characters | Optional. SHA-256 of `model.onnx`, checked on every load. |
 | `kind` | `classifier` | Type of model output. |
@@ -116,7 +119,10 @@ The models of one image run one after another, in the order given; one session a
 | `output.name` | `string` | Must be an output of `model.onnx`, with one value per label. |
 | `output.activation` | `softmax`, `none` | `none` when the model already outputs probabilities. |
 | `labels` | non-empty, unique | In output order. |
-| `positive` | non-empty subset of `labels` | Summed into `nsfw_score`. |
+| `categories` | object: category name to a non-empty list of `labels` | `spec` 2. Each category score is the sum of its labels. Names use `a-z`, `0-9`, and `_`; `nsfw` is the one reported as `nsfw_score`. A label can be in several categories or in none. |
+| `positive` | non-empty subset of `labels` | `spec` 1. Same as `"categories": { "nsfw": [...] }`. |
+
+`censoria` `v0.1.0` reads only `spec` 1 and rejects `spec` 2 with `ERR_MODEL_INVALID`, so it never reports another category as `nsfw_score`. Use `spec` 1 for a model that covers only nudity and must work with `v0.1.0`.
 
 ## Worker Protocol (`censoria worker`)
 
@@ -144,7 +150,7 @@ Responses are written under one lock, and a request is answered only once, so a 
 
 `id` is optional and can be any JSON value; when present, it is copied unchanged into the response. Requests are dispatched concurrently and are not guaranteed to run in arrival order, even with `--concurrency 1`. Always send a unique `id` when more than one request can be in flight, otherwise responses cannot be matched.
 
-`model` is one model name and `models` a non-empty array of names; without either, the request uses `--model`, or the only model in `--models-dir`. `combine` (`mean`, `max`, or `none`) defaults to `--combine`. A name listed twice, an empty `models`, or an unknown `combine` is rejected with `ERR_INVALID_REQUEST`. `file_path` is read by the worker process, relative to its working directory; `-` is not accepted. `image_base64` carries the raw bytes of an image file encoded as standard Base64 with padding; URL-safe or unpadded Base64 is rejected with `ERR_INVALID_INPUT`. The `classify` data is the same object as in the CLI.
+`model` is one model name and `models` a non-empty array of names; without either, the request uses `--model`, or the only model in `--models-dir`. `combine` (`mean`, `max`, or `none`; applied to each category) defaults to `--combine`. A name listed twice, an empty `models`, or an unknown `combine` is rejected with `ERR_INVALID_REQUEST`. `file_path` is read by the worker process, relative to its working directory; `-` is not accepted. `image_base64` carries the raw bytes of an image file encoded as standard Base64 with padding; URL-safe or unpadded Base64 is rejected with `ERR_INVALID_INPUT`. The `classify` data is the same object as in the CLI.
 
 A malformed line or an unknown `op` produces an `ERR_INVALID_REQUEST` response. See [Error Codes](ERROR_CODES.md).
 
@@ -152,17 +158,17 @@ A malformed line or an unknown `op` produces an `ERR_INVALID_REQUEST` response. 
 
 ```json
 {"id":"a","op":"classify","model":"marqo-384","file_path":"./photo.jpg"}
-{"id":"a","ok":true,"data":{"model":"marqo-384","nsfw_score":0.953722,"scores":{"NSFW":0.953722,"SFW":0.046278},"image":{"width":862,"height":738},"timings_ms":{"decode":8.1,"preprocess":2.9,"wait":0.0,"inference":104.0,"total":115.0}}}
+{"id":"a","ok":true,"data":{"model":"marqo-384","nsfw_score":0.953722,"category_scores":{"nsfw":0.953722},"scores":{"NSFW":0.953722,"SFW":0.046278},"image":{"width":862,"height":738},"timings_ms":{"decode":8.1,"preprocess":2.9,"wait":0.0,"inference":104.0,"total":115.0}}}
 ```
 
 ```json
 {"id":"b","op":"classify","model":"open-nsfw","image_base64":"<base64-encoded image bytes>"}
-{"id":"b","ok":true,"data":{"model":"open-nsfw","nsfw_score":0.001906,"scores":{"nsfw":0.001906,"sfw":0.998094},"image":{"width":452,"height":678},"timings_ms":{"decode":2.4,"preprocess":1.6,"wait":0.0,"inference":14.2,"total":18.3}}}
+{"id":"b","ok":true,"data":{"model":"open-nsfw","nsfw_score":0.001906,"category_scores":{"nsfw":0.001906},"scores":{"nsfw":0.001906,"sfw":0.998094},"image":{"width":452,"height":678},"timings_ms":{"decode":2.4,"preprocess":1.6,"wait":0.0,"inference":14.2,"total":18.3}}}
 ```
 
 ```json
 {"id":"c","op":"classify","models":["open-nsfw","marqo-384"],"combine":"max","file_path":"./photo.jpg"}
-{"id":"c","ok":true,"data":{"models":["open-nsfw","marqo-384"],"combine":"max","nsfw_score":0.11286,"results":[{"model":"open-nsfw","nsfw_score":0.036631,"scores":{"nsfw":0.036631,"sfw":0.963369},"timings_ms":{"preprocess":1.4,"wait":0.0,"inference":71.4}},{"model":"marqo-384","nsfw_score":0.11286,"scores":{"NSFW":0.11286,"SFW":0.88714},"timings_ms":{"preprocess":6.4,"wait":0.0,"inference":168.8}}],"image":{"width":687,"height":1200},"timings_ms":{"decode":24.5,"total":272.5}}}
+{"id":"c","ok":true,"data":{"models":["open-nsfw","marqo-384"],"combine":"max","nsfw_score":0.11286,"category_scores":{"nsfw":0.11286},"results":[{"model":"open-nsfw","nsfw_score":0.036631,"category_scores":{"nsfw":0.036631},"scores":{"nsfw":0.036631,"sfw":0.963369},"timings_ms":{"preprocess":1.4,"wait":0.0,"inference":71.4}},{"model":"marqo-384","nsfw_score":0.11286,"category_scores":{"nsfw":0.11286},"scores":{"NSFW":0.11286,"SFW":0.88714},"timings_ms":{"preprocess":6.4,"wait":0.0,"inference":168.8}}],"image":{"width":687,"height":1200},"timings_ms":{"decode":24.5,"total":272.5}}}
 ```
 
 ```json

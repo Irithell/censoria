@@ -79,7 +79,7 @@ sha256_of() {
   elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'
   else
-    # unlike sonik, never install unverified
+    # never install unverified
     echo "sha256sum or shasum is required to verify the download" >&2
     exit 1
   fi
