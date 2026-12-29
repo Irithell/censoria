@@ -40,6 +40,10 @@ impl Combine {
 }
 
 pub struct Opts {
+    /// First positional argument; empty when there is none.
+    pub command: String,
+    /// -h was given after a command.
+    pub help: bool,
     pub models_dir: PathBuf,
     pub models: Vec<String>,
     pub combine: Combine,
@@ -50,10 +54,11 @@ pub struct Opts {
     pub shutdown_timeout_ms: u64,
     pub files: Vec<String>,
     pub check: bool,
+    pub recursive: bool,
 }
 
-/// Parses flags and positional files. Returns None when help was requested.
-pub fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
+/// Parses the command, its flags (before or after it), and the positional files.
+pub fn parse_opts(mut parser: lexopt::Parser) -> Result<Opts> {
     use lexopt::prelude::*;
     let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
     let env_num = |k: &str, default: u64| -> Result<u64> {
@@ -67,7 +72,16 @@ pub fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
     };
     let bad = |e: lexopt::Error| Error::new(ERR_INVALID_REQUEST, e);
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get()) as u64;
+    if let Some(v) = env("CENSORIA_PRETTY") {
+        let pretty = v.to_string_lossy().parse::<bool>();
+        PRETTY.store(
+            pretty.map_err(|e| Error::new(ERR_INVALID_CONFIG, format!("CENSORIA_PRETTY: {e}")))?,
+            Ordering::Relaxed,
+        );
+    }
     let mut o = Opts {
+        command: String::new(),
+        help: false,
         models_dir: env("CENSORIA_MODELS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(default_models_dir),
@@ -86,6 +100,7 @@ pub fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
         shutdown_timeout_ms: env_num("CENSORIA_SHUTDOWN_TIMEOUT_MS", 10000)?,
         files: Vec::new(),
         check: false,
+        recursive: false,
     };
     let mut models_flag = Vec::new();
     while let Some(arg) = parser.next().map_err(bad)? {
@@ -97,6 +112,7 @@ pub fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
             }
             Long("pretty") => PRETTY.store(true, Ordering::Relaxed),
             Long("check") => o.check = true,
+            Long("recursive") => o.recursive = true,
             Long("ort-lib") => o.ort_lib = Some(parser.value().map_err(bad)?.into()),
             Long("max-bytes") => o.max_bytes = parser.value().map_err(bad)?.parse().map_err(bad)?,
             Long("concurrency") => {
@@ -111,7 +127,9 @@ pub fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
             Long("shutdown-timeout-ms") => {
                 o.shutdown_timeout_ms = parser.value().map_err(bad)?.parse().map_err(bad)?
             }
-            Short('h') | Long("help") => return Ok(None),
+            Short('h') | Long("help") => o.help = true,
+            Short('v') | Long("version") if o.command.is_empty() => o.command = "version".into(),
+            Value(v) if o.command.is_empty() => o.command = v.string().map_err(bad)?,
             Value(v) => o.files.push(v.string().map_err(bad)?),
             _ => return Err(bad(arg.unexpected())),
         }
@@ -127,7 +145,7 @@ pub fn parse_opts(parser: &mut lexopt::Parser) -> Result<Option<Opts>> {
             "--concurrency and --sessions must be at least 1",
         ));
     }
-    Ok(Some(o))
+    Ok(o)
 }
 
 /// Splits comma-separated model names and drops empty ones.

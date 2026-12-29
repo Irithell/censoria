@@ -16,6 +16,9 @@ use crate::errors::{
 use crate::model::{self, CategoryScores, Model, NSFW};
 use crate::{fail, preprocess, print_line};
 
+/// Extensions looked for in directories; a file given by name is read whatever its extension.
+const IMAGE_EXTENSIONS: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+
 #[cfg(target_os = "windows")]
 const ORT_LIB_NAME: &str = "onnxruntime.dll";
 #[cfg(target_os = "macos")]
@@ -24,7 +27,7 @@ const ORT_LIB_NAME: &str = "libonnxruntime.dylib";
 const ORT_LIB_NAME: &str = "libonnxruntime.so";
 
 /// Finds the ONNX Runtime library: --ort-lib / ORT_DYLIB_PATH, else next to the binary.
-fn resolve_ort_lib(flag: &Option<PathBuf>) -> Result<PathBuf> {
+pub fn resolve_ort_lib(flag: &Option<PathBuf>) -> Result<PathBuf> {
     let path = match flag {
         Some(p) => p.clone(),
         None => exe_dir()
@@ -87,9 +90,13 @@ pub fn run(o: &Opts) -> i32 {
     if o.files.is_empty() {
         return fail(&Error::new(
             ERR_INVALID_REQUEST,
-            "classify needs at least one file or -",
+            "classify needs at least one file, directory, or -",
         ));
     }
+    let files = match expand_targets(&o.files, o.recursive) {
+        Ok(f) => f,
+        Err(e) => return fail(&e),
+    };
     let models = match model_names(&o.models_dir, &o.models).and_then(|names| {
         let env = init_runtime(&o.ort_lib)?;
         names
@@ -102,7 +109,7 @@ pub fn run(o: &Opts) -> i32 {
     };
     let models: Vec<&Model> = models.iter().collect();
     let mut code = 0;
-    for file in &o.files {
+    for file in &files {
         let start = Instant::now();
         let result = read_input(file, o.max_bytes)
             .and_then(|bytes| classify_image(&models, o.combine, &bytes, start));
@@ -116,6 +123,47 @@ pub fn run(o: &Opts) -> i32 {
         print_line(&line);
     }
     code
+}
+
+/// Replaces each directory by the images inside it, sorted; other paths pass through, so a
+/// missing file becomes its own error line.
+fn expand_targets(targets: &[String], recursive: bool) -> Result<Vec<String>> {
+    let mut files = Vec::new();
+    for target in targets {
+        if !Path::new(target).is_dir() {
+            files.push(target.clone());
+            continue;
+        }
+        let mut found = Vec::new();
+        list_images(Path::new(target), recursive, &mut found)
+            .map_err(|e| Error::new(ERR_INVALID_INPUT, format!("directory {target}: {e}")))?;
+        found.sort();
+        files.append(&mut found);
+    }
+    if files.is_empty() {
+        return Err(Error::new(ERR_INVALID_INPUT, "no supported images found"));
+    }
+    Ok(files)
+}
+
+/// Collects the files of `dir` with a supported extension. Links to directories are not followed.
+fn list_images(dir: &Path, recursive: bool, out: &mut Vec<String>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            if recursive {
+                list_images(&path, recursive, out)?;
+            }
+        } else if path.extension().is_some_and(|e| {
+            IMAGE_EXTENSIONS
+                .iter()
+                .any(|known| e.eq_ignore_ascii_case(known))
+        }) {
+            out.push(path.display().to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Resolves the models of a request: the given names, or the only model in the directory.
