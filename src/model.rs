@@ -118,8 +118,9 @@ pub type CategoryScores = BTreeMap<String, f32>;
 impl ModelSpec {
     /// Parses and validates a model.json document. `dir_name` must match `name`.
     pub fn parse(text: &str, dir_name: &str) -> Result<ModelSpec> {
-        let mut spec: ModelSpec = serde_json::from_str(text)
-            .map_err(|e| Error::new(ERR_MODEL_INVALID, format!("{SPEC_FILE}: {e}")))?;
+        let mut spec: ModelSpec = serde_json::from_str(text).map_err(|e| {
+            Error::new(ERR_MODEL_INVALID, format!("{SPEC_FILE} of {dir_name}: {e}"))
+        })?;
         spec.validate(dir_name)?;
         if let Some(positive) = spec.positive.take() {
             spec.categories.insert(NSFW.into(), positive);
