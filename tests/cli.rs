@@ -241,6 +241,69 @@ fn several_models_combine_scores() {
     assert_eq!(dup["error"]["code"], "ERR_INVALID_REQUEST");
 }
 
+/// `two_models` plus `gore`: the same network as a spec 2 model that only covers gore.
+fn with_gore(name: &str) -> PathBuf {
+    let dir = two_models(name);
+    std::fs::create_dir_all(dir.join("gore")).unwrap();
+    std::fs::copy(dir.join("tiny/model.onnx"), dir.join("gore/model.onnx")).unwrap();
+    let mut spec: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("tiny/model.json")).unwrap()).unwrap();
+    spec["spec"] = json!(2);
+    spec["name"] = json!("gore");
+    spec["labels"] = json!(["gore", "safe"]);
+    spec.as_object_mut().unwrap().remove("positive");
+    spec["categories"] = json!({"gore": ["gore"]});
+    std::fs::write(dir.join("gore/model.json"), spec.to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn categories_combine_only_the_models_that_declare_them() {
+    let listed = with_gore("categories-list");
+    let models = lines(&censoria(&["models"], &listed, None)).remove(0)["data"]["models"].take();
+    std::fs::remove_dir_all(&listed).unwrap();
+    assert_eq!(models[0]["categories"], json!({"gore": ["gore"]}));
+    assert_eq!(models[0]["positive"], Value::Null);
+    assert_eq!(models[2]["categories"], json!({"nsfw": ["nsfw"]}));
+    assert_eq!(models[2]["positive"], json!(["nsfw"]));
+
+    let Some(lib) = runtime() else { return };
+    let dir = with_gore("categories");
+    let run = |names: &str, combine: &str| {
+        let img = image();
+        let args = [
+            "classify",
+            "--ort-lib",
+            &lib,
+            "--model",
+            names,
+            "--combine",
+            combine,
+            &img,
+        ];
+        lines(&censoria(&args, &dir, None)).remove(0)["data"].take()
+    };
+    let mixed = run("tiny,inv,gore", "mean");
+    let max = run("tiny,inv,gore", "max");
+    let none = run("tiny,gore", "none");
+    let gore = run("gore", "mean");
+    let tiny = run("tiny", "mean");
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    // the gore score must not move the nsfw mean
+    assert_eq!(mixed["nsfw_score"], 0.5);
+    assert_eq!(mixed["category_scores"], json!({"gore": NSFW, "nsfw": 0.5}));
+    assert_eq!(mixed["results"][2]["nsfw_score"], Value::Null);
+    assert_eq!(max["category_scores"], json!({"gore": NSFW, "nsfw": NSFW}));
+    assert!(none.get("category_scores").is_none() && none.get("nsfw_score").is_none());
+    assert_eq!(none["results"][1]["category_scores"], json!({"gore": NSFW}));
+    // no model covers nudity: present and null, not 0
+    assert_eq!(gore.get("nsfw_score"), Some(&Value::Null));
+    assert_eq!(gore["category_scores"], json!({"gore": NSFW}));
+    assert_eq!(tiny["nsfw_score"], NSFW);
+    assert_eq!(tiny["category_scores"], json!({"nsfw": NSFW}));
+}
+
 #[test]
 fn worker_runs_several_models() {
     let Some(lib) = runtime() else { return };

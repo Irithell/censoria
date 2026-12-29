@@ -1,6 +1,7 @@
 //! `censoria classify`: runtime and model selection, input reading, and the
 //! decode, preprocess, run, combine sequence shared with the worker.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -12,7 +13,7 @@ use crate::config::{exe_dir, Combine, Opts};
 use crate::errors::{
     Error, Result, ERR_INVALID_CONFIG, ERR_INVALID_INPUT, ERR_INVALID_REQUEST, ERR_RUNTIME_MISSING,
 };
-use crate::model::{self, Model};
+use crate::model::{self, CategoryScores, Model, NSFW};
 use crate::{fail, preprocess, print_line};
 
 #[cfg(target_os = "windows")]
@@ -195,11 +196,13 @@ pub fn classify_image(
     let img = preprocess::decode(bytes)?;
     let decode = ms(start.elapsed().as_secs_f64());
     let mut results = Vec::with_capacity(models.len());
-    let mut nsfw = Vec::with_capacity(models.len());
+    let mut by_category: BTreeMap<String, Vec<f32>> = BTreeMap::new();
     for model in models {
-        let (result, score) = run_model(model, &img)?;
+        let (result, categories) = run_model(model, &img)?;
         results.push(result);
-        nsfw.push(score);
+        for (category, score) in categories {
+            by_category.entry(category).or_default().push(score);
+        }
     }
     let image = json!({ "width": img.width(), "height": img.height() });
     let total = ms(start.elapsed().as_secs_f64());
@@ -216,38 +219,46 @@ pub fn classify_image(
         "image": image,
         "timings_ms": { "decode": decode, "total": total },
     });
-    match combine {
-        Combine::Mean => {
-            v["nsfw_score"] = json!(round6(nsfw.iter().sum::<f32>() / nsfw.len() as f32))
-        }
-        Combine::Max => {
-            v["nsfw_score"] = json!(round6(nsfw.iter().copied().fold(f32::MIN, f32::max)))
-        }
-        Combine::None => {}
-    }
+    // each category combines only the models that declare it
+    let join: fn(&[f32]) -> f32 = match combine {
+        Combine::Mean => |s| s.iter().sum::<f32>() / s.len() as f32,
+        Combine::Max => |s| s.iter().copied().fold(f32::MIN, f32::max),
+        Combine::None => return Ok(v),
+    };
+    let scores = by_category.iter().map(|(c, s)| (c.clone(), join(s)));
+    add_category_scores(&mut v, &scores.collect());
     Ok(v)
 }
 
+/// Adds `category_scores`, and `nsfw_score`: null when no model covers nudity, never a false 0.
+fn add_category_scores(v: &mut Value, scores: &CategoryScores) {
+    v["nsfw_score"] = json!(scores.get(NSFW).map(|s| round6(*s)));
+    v["category_scores"] = scores
+        .iter()
+        .map(|(c, s)| (c.clone(), json!(round6(*s))))
+        .collect();
+}
+
 /// Preprocesses and classifies a decoded image with one model.
-fn run_model(model: &Model, img: &RgbImage) -> Result<(Value, f32)> {
+fn run_model(model: &Model, img: &RgbImage) -> Result<(Value, CategoryScores)> {
     let t = Instant::now();
     let (shape, data) = preprocess::to_tensor(img, &model.spec.input);
     let t_pre = t.elapsed().as_secs_f64();
 
     let t = Instant::now();
     let (raw, wait) = model.run(shape, data)?;
-    let (scores, nsfw) = model.spec.postprocess(&raw)?;
+    let (scores, categories) = model.spec.postprocess(&raw)?;
     let t_inf = t.elapsed().as_secs_f64() - wait;
 
     let scores: Map<String, Value> = scores
         .into_iter()
         .map(|(l, s)| (l, json!(round6(s))))
         .collect();
-    let result = json!({
+    let mut result = json!({
         "model": model.spec.name,
         "scores": scores,
-        "nsfw_score": round6(nsfw),
         "timings_ms": { "preprocess": ms(t_pre), "wait": ms(wait), "inference": ms(t_inf) },
     });
-    Ok((result, nsfw))
+    add_category_scores(&mut result, &categories);
+    Ok((result, categories))
 }

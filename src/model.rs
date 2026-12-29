@@ -1,5 +1,6 @@
 //! `model.json` parsing and validation, and the ONNX Runtime session around one model.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -13,11 +14,12 @@ use crate::errors::{Error, Result, ERR_INFERENCE_FAILED, ERR_INVALID_CONFIG, ERR
 
 pub const SPEC_FILE: &str = "model.json";
 pub const MODEL_FILE: &str = "model.onnx";
-pub const SPEC_VERSION: u32 = 1;
+/// The category that `nsfw_score` reports.
+pub const NSFW: &str = "nsfw";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModelSpec {
-    /// Format version of model.json; only 1 exists.
+    /// Format version of model.json: 1 has `positive`, 2 has `categories`.
     pub spec: u32,
     pub name: String,
     /// Hex SHA-256 of model.onnx; checked on load when present.
@@ -29,7 +31,11 @@ pub struct ModelSpec {
     pub input: InputSpec,
     pub output: OutputSpec,
     pub labels: Vec<String>,
-    pub positive: Vec<String>,
+    /// Labels summed into each category. Spec 1 has only `positive`, read as `nsfw`.
+    #[serde(default)]
+    pub categories: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    positive: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -106,12 +112,18 @@ pub enum Activation {
     Softmax,
 }
 
+/// Score of each category, by name.
+pub type CategoryScores = BTreeMap<String, f32>;
+
 impl ModelSpec {
     /// Parses and validates a model.json document. `dir_name` must match `name`.
     pub fn parse(text: &str, dir_name: &str) -> Result<ModelSpec> {
-        let spec: ModelSpec = serde_json::from_str(text)
+        let mut spec: ModelSpec = serde_json::from_str(text)
             .map_err(|e| Error::new(ERR_MODEL_INVALID, format!("{SPEC_FILE}: {e}")))?;
         spec.validate(dir_name)?;
+        if let Some(positive) = spec.positive.take() {
+            spec.categories.insert(NSFW.into(), positive);
+        }
         Ok(spec)
     }
 
@@ -123,12 +135,17 @@ impl ModelSpec {
             ))
         };
         let i = &self.input;
-        if self.spec != SPEC_VERSION {
-            return bad(format!(
-                "spec {} is not supported (supported: {SPEC_VERSION})",
-                self.spec
-            ));
-        }
+        let categories: Vec<(&str, &Vec<String>)> = match (self.spec, &self.positive) {
+            (1, Some(p)) if self.categories.is_empty() => vec![(NSFW, p)],
+            (1, _) => return bad("spec 1 needs positive, and categories needs spec 2".into()),
+            (2, None) if !self.categories.is_empty() => self
+                .categories
+                .iter()
+                .map(|(c, l)| (c.as_str(), l))
+                .collect(),
+            (2, _) => return bad("spec 2 needs categories instead of positive".into()),
+            (n, _) => return bad(format!("spec {n} is not supported (supported: 1, 2)")),
+        };
         if let Some(h) = &self.sha256 {
             if h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return bad("sha256 must be 64 hex characters".into());
@@ -177,17 +194,34 @@ impl ModelSpec {
                 return bad(format!("label {l:?} is repeated"));
             }
         }
-        if self.positive.is_empty() {
-            return bad("positive is empty".into());
-        }
-        if let Some(p) = self.positive.iter().find(|p| !self.labels.contains(p)) {
-            return bad(format!("positive label {p:?} is not in labels"));
+        for (category, labels) in categories {
+            // a fixed form keeps "NSFW" from becoming a category apart from "nsfw"
+            if category.is_empty()
+                || !category
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            {
+                return bad(format!(
+                    "category {category:?} must use only a-z, 0-9, and _"
+                ));
+            }
+            if labels.is_empty() {
+                return bad(format!("category {category} has no labels"));
+            }
+            for (n, l) in labels.iter().enumerate() {
+                if !self.labels.contains(l) {
+                    return bad(format!("{category} label {l:?} is not in labels"));
+                }
+                if self.spec > 1 && labels[..n].contains(l) {
+                    return bad(format!("{category} label {l:?} is repeated"));
+                }
+            }
         }
         Ok(())
     }
 
-    /// Turns the raw model output into `(label, score)` pairs and the summed positive score.
-    pub fn postprocess(&self, raw: &[f32]) -> Result<(Vec<(String, f32)>, f32)> {
+    /// Turns the raw model output into `(label, score)` pairs and the summed score of each category.
+    pub fn postprocess(&self, raw: &[f32]) -> Result<(Vec<(String, f32)>, CategoryScores)> {
         if raw.len() != self.labels.len() {
             return Err(Error::new(
                 ERR_INFERENCE_FAILED,
@@ -202,14 +236,20 @@ impl ModelSpec {
             Activation::Softmax => softmax(raw),
             Activation::None => raw.to_vec(),
         };
-        let nsfw = self
-            .labels
+        let sum = |positive: &Vec<String>| {
+            self.labels
+                .iter()
+                .zip(&probs)
+                .filter(|(l, _)| positive.contains(l))
+                .map(|(_, p)| p)
+                .sum()
+        };
+        let categories = self
+            .categories
             .iter()
-            .zip(&probs)
-            .filter(|(l, _)| self.positive.contains(l))
-            .map(|(_, p)| p)
-            .sum();
-        Ok((self.labels.iter().cloned().zip(probs).collect(), nsfw))
+            .map(|(c, positive)| (c.clone(), sum(positive)))
+            .collect();
+        Ok((self.labels.iter().cloned().zip(probs).collect(), categories))
     }
 }
 
@@ -378,8 +418,10 @@ mod tests {
 
     #[test]
     fn rejects_invalid_specs() {
-        let cases: [(&str, serde_json::Value); 10] = [
-            ("/spec", 2.into()),
+        let cases: [(&str, serde_json::Value); 12] = [
+            ("/spec", 3.into()),
+            ("/spec", 2.into()), // still has positive
+            ("/categories", serde_json::json!({"nsfw": ["NSFW"]})), // needs spec 2
             ("/name", "other".into()),
             ("/kind", "detector".into()),
             ("/input/channel_order", "RGBA".into()),
@@ -409,10 +451,13 @@ mod tests {
     #[test]
     fn postprocess_softmax_and_positive_sum() {
         let s = parse(&spec_json()).unwrap();
-        let (scores, nsfw) = s.postprocess(&[2.0, 0.0]).unwrap();
+        let (scores, categories) = s.postprocess(&[2.0, 0.0]).unwrap();
         assert!((scores[0].1 - 0.880797).abs() < 1e-5);
         assert!((scores[0].1 + scores[1].1 - 1.0).abs() < 1e-6);
-        assert_eq!(nsfw, scores[0].1);
+        assert_eq!(
+            categories,
+            CategoryScores::from([(NSFW.into(), scores[0].1)])
+        );
         assert_eq!(
             s.postprocess(&[1.0]).unwrap_err().code,
             ERR_INFERENCE_FAILED
@@ -426,7 +471,32 @@ mod tests {
         v["labels"] = serde_json::json!(["a", "b", "c"]);
         v["positive"] = serde_json::json!(["a", "c"]);
         let s = parse(&v).unwrap();
-        let (_, nsfw) = s.postprocess(&[0.25, 0.5, 0.25]).unwrap();
-        assert_eq!(nsfw, 0.5);
+        let (_, categories) = s.postprocess(&[0.25, 0.5, 0.25]).unwrap();
+        assert_eq!(categories[NSFW], 0.5);
+    }
+
+    #[test]
+    fn spec_2_scores_each_category() {
+        let mut v = spec_json();
+        v["spec"] = 2.into();
+        v.as_object_mut().unwrap().remove("positive");
+        v["output"]["activation"] = "none".into();
+        v["labels"] = serde_json::json!(["a", "b", "c"]);
+        v["categories"] = serde_json::json!({"gore": ["b", "c"], "nsfw": ["a"]});
+        let (_, categories) = parse(&v).unwrap().postprocess(&[0.25, 0.5, 0.125]).unwrap();
+        assert_eq!(
+            categories,
+            CategoryScores::from([("gore".into(), 0.625), (NSFW.into(), 0.25)])
+        );
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({"NSFW": ["a"]}),
+            serde_json::json!({"gore": []}),
+            serde_json::json!({"gore": ["d"]}),
+            serde_json::json!({"gore": ["a", "a"]}),
+        ] {
+            v["categories"] = bad.clone();
+            assert_eq!(parse(&v).unwrap_err().code, ERR_MODEL_INVALID, "{bad}");
+        }
     }
 }

@@ -9,7 +9,7 @@ use crate::PRETTY;
 
 const DEFAULT_MAX_BYTES: u64 = 26_214_400;
 
-/// How several models' nsfw_score become one.
+/// How the category scores of several models become one.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Combine {
     Mean,

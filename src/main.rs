@@ -196,7 +196,8 @@ fn models_data(dir: &Path) -> Result<Value> {
         .iter()
         .map(|name| match model::read_spec(dir, name) {
             Ok(s) => json!({
-                "name": name, "valid": true, "kind": s.kind, "labels": s.labels, "positive": s.positive,
+                "name": name, "valid": true, "kind": s.kind, "labels": s.labels,
+                "positive": s.categories.get(model::NSFW), "categories": s.categories,
                 "onnx_present": dir.join(name).join(model::MODEL_FILE).is_file(),
                 "source": s.source,
             }),
