@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Two optional models, installed with `censoria models install`: `freepik-nsfw` (`nsfw`, for photos and drawings) and `ateeqq-gore` (the new `gore` category). Both also work with `v0.2.0`.
+
+### Changed
+
+- Scores are always written as plain decimals. Values below 0.00001 used to come out in scientific notation (`1e-6`), which is valid JSON but breaks text tools such as `sort -n` and `bc`.
+
+### Removed
+
+- `docs/BENCHMARKS.md` and the test results in the README. Results depend on the images and the hardware: choose thresholds on your own images.
+
 ## [0.2.0] - 2026-12-29
 
 ### Added
@@ -51,7 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `censoria update` and `update --check`: download the latest release, verify its SHA-256, and replace the installed files, restoring them if a replacement fails.
 - `version` reports the commit, build time, operating system, architecture, and release platform.
 - Release archives for Linux (amd64, arm64), macOS (arm64), Windows (amd64), and Android (arm64), each with the ONNX Runtime library and the bundled models.
-- Standardized error catalog (`ERR_*`) and documentation (`README.md`, `ARCHITECTURE.md`, `ERROR_CODES.md`, `BENCHMARKS.md`).
+- Standardized error catalog (`ERR_*`) and documentation (`README.md`, `ARCHITECTURE.md`, `ERROR_CODES.md`).
 
 [Unreleased]: https://github.com/Irithell/censoria/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/Irithell/censoria/compare/v0.1.0...v0.2.0

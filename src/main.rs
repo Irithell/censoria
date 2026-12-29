@@ -14,6 +14,8 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde::Serialize;
+use serde_json::ser::{CompactFormatter, Formatter, PrettyFormatter, Serializer};
 use serde_json::{json, Value};
 
 use config::Opts;
@@ -188,17 +190,54 @@ fn main() {
     std::process::exit(run());
 }
 
-fn print_line(v: &Value) {
-    let mut out = std::io::stdout().lock();
-    let _ = if PRETTY.load(Ordering::Relaxed) {
-        writeln!(
-            out,
-            "{}",
-            serde_json::to_string_pretty(v).unwrap_or_default()
-        )
-    } else {
-        writeln!(out, "{v}")
+/// serde_json's formatter, except that small numbers are written as 0.000001 and not 1e-6:
+/// both are valid JSON, but text tools such as `sort -n` misread the second.
+struct PlainDecimals<F>(F);
+
+macro_rules! delegate {
+    ($($name:ident($($arg:ident: $ty:ty),*)),* $(,)?) => {
+        $(fn $name<W: ?Sized + Write>(&mut self, w: &mut W $(, $arg: $ty)*) -> std::io::Result<()> {
+            self.0.$name(w $(, $arg)*)
+        })*
     };
+}
+
+impl<F: Formatter> Formatter for PlainDecimals<F> {
+    fn write_f64<W: ?Sized + Write>(&mut self, w: &mut W, v: f64) -> std::io::Result<()> {
+        match v.abs() {
+            small if small > 0.0 && small < 1e-4 => write!(w, "{v}"),
+            _ => self.0.write_f64(w, v),
+        }
+    }
+    delegate!(
+        begin_array(),
+        end_array(),
+        begin_array_value(first: bool),
+        end_array_value(),
+        begin_object(),
+        end_object(),
+        begin_object_key(first: bool),
+        end_object_key(),
+        begin_object_value(),
+        end_object_value(),
+    );
+}
+
+/// Writes `v` and a newline.
+fn write_json(out: &mut (impl Write + ?Sized), v: &Value, pretty: bool) -> std::io::Result<()> {
+    if pretty {
+        let f = PlainDecimals(PrettyFormatter::new());
+        v.serialize(&mut Serializer::with_formatter(&mut *out, f))?;
+    } else {
+        let f = PlainDecimals(CompactFormatter);
+        v.serialize(&mut Serializer::with_formatter(&mut *out, f))?;
+    }
+    writeln!(out)
+}
+
+fn print_line(v: &Value) {
+    let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+    let _ = write_json(&mut out, v, PRETTY.load(Ordering::Relaxed));
 }
 
 fn fail(e: &Error) -> i32 {
@@ -347,4 +386,31 @@ fn version_data() -> Value {
         "update_mode": "self",
         "ort_api": ORT_API,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_numbers_have_no_exponent() {
+        let v = json!({"a": 1e-6, "b": [9.5e-6, 1.0, 0.0, 0.997401], "c": 3, "d": "1e-6"});
+        let text = |pretty| {
+            let mut out = Vec::new();
+            write_json(&mut out, &v, pretty).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(
+            text(false),
+            "{\"a\":0.000001,\"b\":[0.0000095,1.0,0.0,0.997401],\"c\":3,\"d\":\"1e-6\"}\n"
+        );
+        assert_eq!(
+            text(true),
+            serde_json::to_string_pretty(&v)
+                .unwrap()
+                .replace(": 1e-6", ": 0.000001")
+                .replace("9.5e-6", "0.0000095")
+                + "\n"
+        );
+    }
 }

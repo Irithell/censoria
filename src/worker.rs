@@ -23,7 +23,7 @@ use crate::classify::{check_size, classify_image, init_runtime, model_names, rea
 use crate::config::{Combine, Opts};
 use crate::errors::{Error, Result, ERR_INVALID_INPUT, ERR_INVALID_REQUEST, ERR_SHUTTING_DOWN};
 use crate::model::{Model, SessionConfig};
-use crate::{fail, models_data, version_data};
+use crate::{fail, models_data, version_data, write_json};
 
 struct State {
     env: ort::environment::Environment,
@@ -100,7 +100,7 @@ impl Shared {
     }
 
     fn write(out: &mut dyn Write, v: &Value) {
-        let _ = writeln!(out, "{v}");
+        let _ = write_json(out, v, false);
         let _ = out.flush();
     }
 
