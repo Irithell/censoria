@@ -13,6 +13,8 @@ _censoria() {
         COMPREPLY=($(compgen -W "@COMMANDS@" -- "$cur"))
     elif [[ ${COMP_WORDS[1]} == completions ]]; then
         COMPREPLY=($(compgen -W "bash zsh fish" -- "$cur"))
+    elif [[ ${COMP_WORDS[1]} == models && $COMP_CWORD -eq 2 && $cur != -* ]]; then
+        COMPREPLY=($(compgen -W "available install update" -- "$cur"))
     elif [[ $cur == -* ]]; then
         COMPREPLY=($(compgen -W "$(censoria "${COMP_WORDS[1]}" -h 2>/dev/null | sed -n 's/^    \(--[^ ]*\).*/\1/p')" -- "$cur"))
     else
@@ -29,6 +31,8 @@ _censoria() {
         compadd -- @COMMANDS@
     elif [[ $words[2] == completions ]]; then
         compadd -- bash zsh fish
+    elif [[ $words[2] == models && $PREFIX != -* ]] && (( CURRENT == 3 )); then
+        compadd -- available install update
     elif [[ $PREFIX == -* ]]; then
         local -a flags
         flags=(${(f)"$(censoria $words[2] -h 2>/dev/null | sed -n 's/^    \(--[^ ]*\).*/\1/p')"})
@@ -51,6 +55,7 @@ function __censoria_flags
 end
 complete -c censoria -n __fish_use_subcommand -f -a "@COMMANDS@"
 complete -c censoria -n '__fish_seen_subcommand_from completions' -f -a "bash zsh fish"
+complete -c censoria -n '__fish_seen_subcommand_from models; and not __fish_seen_subcommand_from available install update' -f -a "available install update"
 complete -c censoria -n 'not __fish_use_subcommand; and string match -q -- "-*" (commandline -ct)' -f -a '(__censoria_flags)'
 "#;
 
@@ -66,6 +71,10 @@ pub fn script(args: &[String]) -> Result<String> {
             ))
         }
     };
-    let names: Vec<&str> = COMMANDS.iter().map(|c| c.0).collect();
+    let names: Vec<&str> = COMMANDS
+        .iter()
+        .map(|c| c.0)
+        .filter(|c| !c.contains(' '))
+        .collect();
     Ok(script.replace("@COMMANDS@", &names.join(" ")))
 }
