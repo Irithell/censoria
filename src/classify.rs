@@ -1,0 +1,253 @@
+//! `censoria classify`: runtime and model selection, input reading, and the
+//! decode, preprocess, run, combine sequence shared with the worker.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use image::RgbImage;
+use serde_json::{json, Map, Value};
+
+use crate::config::{exe_dir, Combine, Opts};
+use crate::errors::{
+    Error, Result, ERR_INVALID_CONFIG, ERR_INVALID_INPUT, ERR_INVALID_REQUEST, ERR_RUNTIME_MISSING,
+};
+use crate::model::{self, Model};
+use crate::{fail, preprocess, print_line};
+
+#[cfg(target_os = "windows")]
+const ORT_LIB_NAME: &str = "onnxruntime.dll";
+#[cfg(target_os = "macos")]
+const ORT_LIB_NAME: &str = "libonnxruntime.dylib";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const ORT_LIB_NAME: &str = "libonnxruntime.so";
+
+/// Finds the ONNX Runtime library: --ort-lib / ORT_DYLIB_PATH, else next to the binary.
+fn resolve_ort_lib(flag: &Option<PathBuf>) -> Result<PathBuf> {
+    let path = match flag {
+        Some(p) => p.clone(),
+        None => exe_dir()
+            .map(|d| d.join(ORT_LIB_NAME))
+            .unwrap_or_else(|| ORT_LIB_NAME.into()),
+    };
+    if !path.is_file() {
+        return Err(Error::new(
+            ERR_RUNTIME_MISSING,
+            format!(
+                "ONNX Runtime library not found at {} (set --ort-lib or ORT_DYLIB_PATH)",
+                path.display()
+            ),
+        ));
+    }
+    Ok(path)
+}
+
+pub fn init_runtime(flag: &Option<PathBuf>) -> Result<ort::environment::Environment> {
+    let path = resolve_ort_lib(flag)?;
+    let fail = |e: &dyn std::fmt::Display| {
+        Error::new(ERR_RUNTIME_MISSING, format!("{}: {e}", path.display()))
+    };
+    ort::init_from(&path)
+        .map_err(|e| fail(&e))?
+        .with_name("censoria")
+        .build()
+        .map_err(|e| fail(&e))
+}
+
+/// Picks the model name: the requested one, or the only model in the directory.
+fn choose_model(dir: &Path, requested: Option<&str>) -> Result<String> {
+    let names = model::list_dirs(dir)?;
+    let shown = dir.display();
+    match requested {
+        Some(m) if names.iter().any(|n| n == m) => Ok(m.to_string()),
+        Some(m) => Err(Error::new(
+            ERR_INVALID_CONFIG,
+            format!(
+                "model {m:?} not found in {shown}; available: {}",
+                names.join(", ")
+            ),
+        )),
+        None if names.len() == 1 => Ok(names[0].clone()),
+        None if names.is_empty() => Err(Error::new(
+            ERR_INVALID_CONFIG,
+            format!("no models in {shown}"),
+        )),
+        None => Err(Error::new(
+            ERR_INVALID_CONFIG,
+            format!(
+                "several models in {shown}, choose with --model: {}",
+                names.join(", ")
+            ),
+        )),
+    }
+}
+
+pub fn run(o: &Opts) -> i32 {
+    if o.files.is_empty() {
+        return fail(&Error::new(
+            ERR_INVALID_REQUEST,
+            "classify needs at least one file or -",
+        ));
+    }
+    let models = match model_names(&o.models_dir, &o.models).and_then(|names| {
+        let env = init_runtime(&o.ort_lib)?;
+        names
+            .iter()
+            .map(|name| Model::load(&env, &o.models_dir, name, o.sessions))
+            .collect::<Result<Vec<_>>>()
+    }) {
+        Ok(m) => m,
+        Err(e) => return fail(&e),
+    };
+    let models: Vec<&Model> = models.iter().collect();
+    let mut code = 0;
+    for file in &o.files {
+        let start = Instant::now();
+        let result = read_input(file, o.max_bytes)
+            .and_then(|bytes| classify_image(&models, o.combine, &bytes, start));
+        let line = match result {
+            Ok(data) => json!({ "file": file, "ok": true, "data": data }),
+            Err(e) => {
+                code = 1;
+                json!({ "file": file, "ok": false, "error": e.to_json() })
+            }
+        };
+        print_line(&line);
+    }
+    code
+}
+
+/// Resolves the models of a request: the given names, or the only model in the directory.
+pub fn model_names(dir: &Path, requested: &[String]) -> Result<Vec<String>> {
+    if requested.is_empty() {
+        return Ok(vec![choose_model(dir, None)?]);
+    }
+    for (i, name) in requested.iter().enumerate() {
+        if requested[..i].contains(name) {
+            return Err(Error::new(
+                ERR_INVALID_REQUEST,
+                format!("model {name:?} is listed twice"),
+            ));
+        }
+    }
+    requested
+        .iter()
+        .map(|name| choose_model(dir, Some(name)))
+        .collect()
+}
+
+/// Reads a file (or stdin for `-`) up to `max_bytes` (0 = unlimited).
+pub fn read_input(file: &str, max_bytes: u64) -> Result<Vec<u8>> {
+    let limit = if max_bytes == 0 { u64::MAX } else { max_bytes };
+    let mut bytes = Vec::new();
+    let read = if file == "-" {
+        std::io::stdin()
+            .lock()
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+    } else {
+        let f = std::fs::File::open(file)
+            .map_err(|e| Error::new(ERR_INVALID_INPUT, format!("{file}: {e}")))?;
+        if f.metadata().map(|m| m.len() > limit).unwrap_or(false) {
+            return Err(too_big(file, max_bytes));
+        }
+        f.take(limit.saturating_add(1)).read_to_end(&mut bytes)
+    };
+    read.map_err(|e| Error::new(ERR_INVALID_INPUT, format!("{file}: {e}")))?;
+    check_size(file, &bytes, max_bytes)?;
+    Ok(bytes)
+}
+
+pub fn too_big(what: &str, max_bytes: u64) -> Error {
+    Error::new(
+        ERR_INVALID_INPUT,
+        format!("{what} is larger than --max-bytes ({max_bytes})"),
+    )
+}
+
+/// Rejects empty inputs and inputs above `max_bytes` (0 = unlimited).
+pub fn check_size(what: &str, bytes: &[u8], max_bytes: u64) -> Result<()> {
+    if max_bytes > 0 && bytes.len() as u64 > max_bytes {
+        return Err(too_big(what, max_bytes));
+    }
+    if bytes.is_empty() {
+        return Err(Error::new(ERR_INVALID_INPUT, format!("{what} is empty")));
+    }
+    Ok(())
+}
+
+fn ms(secs: f64) -> f64 {
+    (secs * 1e5).round() / 100.0
+}
+
+fn round6(x: f32) -> f64 {
+    (x as f64 * 1e6).round() / 1e6
+}
+
+/// Decodes one image and runs every model on it. `start` is when reading began.
+/// One model gives the flat result; several give `results` plus the combined score.
+pub fn classify_image(
+    models: &[&Model],
+    combine: Combine,
+    bytes: &[u8],
+    start: Instant,
+) -> Result<Value> {
+    let img = preprocess::decode(bytes)?;
+    let decode = ms(start.elapsed().as_secs_f64());
+    let mut results = Vec::with_capacity(models.len());
+    let mut nsfw = Vec::with_capacity(models.len());
+    for model in models {
+        let (result, score) = run_model(model, &img)?;
+        results.push(result);
+        nsfw.push(score);
+    }
+    let image = json!({ "width": img.width(), "height": img.height() });
+    let total = ms(start.elapsed().as_secs_f64());
+    if let [v] = results.as_mut_slice() {
+        v["image"] = image;
+        v["timings_ms"]["decode"] = json!(decode);
+        v["timings_ms"]["total"] = json!(total);
+        return Ok(v.take());
+    }
+    let mut v = json!({
+        "models": models.iter().map(|m| m.spec.name.as_str()).collect::<Vec<_>>(),
+        "combine": combine.name(),
+        "results": results,
+        "image": image,
+        "timings_ms": { "decode": decode, "total": total },
+    });
+    match combine {
+        Combine::Mean => {
+            v["nsfw_score"] = json!(round6(nsfw.iter().sum::<f32>() / nsfw.len() as f32))
+        }
+        Combine::Max => {
+            v["nsfw_score"] = json!(round6(nsfw.iter().copied().fold(f32::MIN, f32::max)))
+        }
+        Combine::None => {}
+    }
+    Ok(v)
+}
+
+/// Preprocesses and classifies a decoded image with one model.
+fn run_model(model: &Model, img: &RgbImage) -> Result<(Value, f32)> {
+    let t = Instant::now();
+    let (shape, data) = preprocess::to_tensor(img, &model.spec.input);
+    let t_pre = t.elapsed().as_secs_f64();
+
+    let t = Instant::now();
+    let (raw, wait) = model.run(shape, data)?;
+    let (scores, nsfw) = model.spec.postprocess(&raw)?;
+    let t_inf = t.elapsed().as_secs_f64() - wait;
+
+    let scores: Map<String, Value> = scores
+        .into_iter()
+        .map(|(l, s)| (l, json!(round6(s))))
+        .collect();
+    let result = json!({
+        "model": model.spec.name,
+        "scores": scores,
+        "nsfw_score": round6(nsfw),
+        "timings_ms": { "preprocess": ms(t_pre), "wait": ms(wait), "inference": ms(t_inf) },
+    });
+    Ok((result, nsfw))
+}
