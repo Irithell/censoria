@@ -1,0 +1,57 @@
+name: Update test
+
+# Installs a published release and runs its `censoria update` against the published releases.
+on:
+  workflow_dispatch:
+    inputs:
+      from:
+        description: Release to start from (a release candidate also sees candidates)
+        required: true
+      to:
+        description: Release it must end at
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: Update (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-amd64, os: ubuntu-24.04 }
+          - { platform: linux-arm64, os: ubuntu-24.04-arm }
+          - { platform: darwin-arm64, os: macos-15 }
+          - { platform: windows-amd64, os: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+      FROM: ${{ inputs.from }}
+      TO: ${{ inputs.to }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install, update, and classify
+        run: |
+          name="censoria-${{ matrix.platform }}"
+          mkdir t && cd t
+          gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p "$name.*"
+          if [ -f "$name.zip" ]; then 7z x -bd -y "$name.zip" >/dev/null; else tar -xzf "$name.tar.gz"; fi
+          cd "$name"
+          mkdir models/mine && echo '{}' > models/mine/model.json
+          expect() { echo "$2"; grep -qF "$1" <<<"$2" || { echo "expected $1" >&2; exit 1; }; }
+          expect "\"version\":\"$FROM\"" "$(./censoria version)"
+          expect "\"new_version\":\"$TO\"" "$(./censoria update)"
+          expect "\"version\":\"$TO\"" "$(./censoria version)"
+          expect '"reason":"up_to_date"' "$(./censoria update)"
+          expect '"ok":true' "$(./censoria classify --model open-nsfw,marqo-384 ../../tests/fixtures/image.png)"
+          [ "$(cat models/mine/model.json)" = '{}' ]
+          leftovers=$(find . -name '*.old' -o -name '.censoria-update-*')
+          [ -z "$leftovers" ] || { echo "left behind: $leftovers" >&2; exit 1; }

@@ -111,9 +111,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download models -R "${GITHUB_REPOSITORY}" -D model-assets
+          # only the bundled models: the release also holds optional ones
+          patterns=(-p checksums.sha256)
+          for dir in models/*/; do patterns+=(-p "$(basename "$dir")-v*.tar.gz"); done
+          gh release download models -R "${GITHUB_REPOSITORY}" -D model-assets "${patterns[@]}"
           sha() { if command -v sha256sum >/dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
-          (cd model-assets && sha -c checksums.sha256)
+          (cd model-assets && for pkg in *.tar.gz; do grep " $pkg\$" checksums.sha256; done | sha -c -)
           for dir in models/*/; do
             name=$(basename "$dir")
             expected=$(sed -n 's/.*"sha256": *"\([0-9a-f]*\)".*/\1/p' "$dir/model.json")
@@ -187,6 +190,7 @@ jobs:
           bin="$GITHUB_WORKSPACE/smoke/$name/censoria"
           "$bin" version
           "$bin" models | grep -q '"ok":true'
+          "$bin" doctor | grep -q '"ok":true'
           "$bin" classify --model open-nsfw "$GITHUB_WORKSPACE/tests/fixtures/image.png" | tee out.json
           grep -q '"ok":true' out.json
           "$bin" classify --model open-nsfw,marqo-384 "$GITHUB_WORKSPACE/tests/fixtures/image.png" | grep -q '"ok":true'
