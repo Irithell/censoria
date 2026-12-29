@@ -64,27 +64,21 @@ Typical uses:
 | :--- | :--- |
 | Model | A directory `<models-dir>/<name>/` with `model.onnx` and `model.json`. |
 | Model spec | The `model.json` file: how to prepare the image (resize, crop, normalization, tensor layout) and how to read the output (labels). See [Model Spec](docs/ARCHITECTURE.md#model-spec-modeljson). |
-| Positive labels | The labels listed in `positive` in the model spec. `nsfw_score` is the sum of their scores. |
+| Category | What a score is about, such as `nsfw` or `gore`. The model spec lists the labels of each category, and the category score is the sum of their scores. `nsfw_score` is the score of `nsfw`. |
 | Runtime | The ONNX Runtime shared library (`libonnxruntime.so`, `libonnxruntime.dylib`, or `onnxruntime.dll`), loaded when a command needs it. |
 
 ## Quick Start
 
-On Linux, macOS, or Termux:
+Linux, macOS, and Android / Termux:
 
 ```bash
 curl -fsSL https://github.com/Irithell/censoria/releases/latest/download/install.sh | sh
 censoria classify --model open-nsfw ./photo.jpg
 ```
 
-Or download the archive for your platform from the [latest release](https://github.com/Irithell/censoria/releases/latest), extract it, and run `censoria` from the extracted directory:
+The installer detects your OS and architecture, verifies the SHA-256 checksum, and installs `censoria` with the ONNX Runtime library and the two [bundled models](#bundled-models). Windows, manual downloads, and builds from source are under [Install](#install).
 
-```bash
-tar -xzf censoria-linux-amd64.tar.gz
-cd censoria-linux-amd64
-./censoria classify --model open-nsfw ./photo.jpg
-```
-
-Each archive contains the `censoria` binary, the ONNX Runtime library, the two [bundled models](#bundled-models) in `models/`, and the license files. `classify` prints one JSON line per image; read `data.nsfw_score`, and [Reading the Results](#reading-the-results) explains it.
+`classify` prints one JSON line per image; read `data.nsfw_score`, and [Reading the Results](#reading-the-results) explains it.
 
 ---
 
@@ -112,7 +106,7 @@ The script downloads the archive for your platform and `checksums.sha256`, and r
 | `CENSORIA_INSTALL_DIR` | Archive directory |
 | `CENSORIA_BIN_DIR` | Directory of the `censoria` link |
 
-Running the script again replaces the files of the archive and keeps models you added to `models/`. On Windows, download the `.zip` archive.
+Running the script again replaces the files of the archive and keeps models you added to `models/`. On Windows, use a [release archive](#release-archives).
 
 ### Update
 
@@ -137,11 +131,25 @@ An installed release candidate (a version with `-`, such as `v0.1.0-rc.1`) updat
 | ![Windows](https://img.shields.io/badge/Windows-amd64-0078D6?style=flat-square&logo=dotnet&logoColor=white) | `censoria-windows-amd64.zip` |
 | ![Android](https://img.shields.io/badge/Android-arm64-3DDC84?style=flat-square&logo=android&logoColor=181825) | `censoria-android-arm64.tar.gz` |
 
+Each archive contains the `censoria` binary, the ONNX Runtime library, the bundled models in `models/`, and the license files. Extract it and run `censoria` from the extracted directory:
+
+```bash
+tar -xzf censoria-linux-amd64.tar.gz
+cd censoria-linux-amd64
+./censoria classify --model open-nsfw ./photo.jpg
+```
+
 The Linux archives need glibc 2.34 or newer (Ubuntu 22.04, Debian 12, RHEL 9, or newer). The Android archive runs from a shell (`adb shell`, Termux, or an app that starts the binary) on Android 7.0 (API 24) or newer. Its ONNX Runtime library is the one published in the official `onnxruntime-android` package.
 
 ### Verify a Download
 
-Every release has a `checksums.sha256` file:
+Release assets carry a build provenance attestation: a signed record that the file was built by this repository's release workflow from the tagged commit. Check a downloaded asset with the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify censoria-linux-amd64.tar.gz -R Irithell/censoria
+```
+
+Every release also has a `checksums.sha256` file:
 
 ```bash
 sha256sum -c checksums.sha256 --ignore-missing
@@ -222,15 +230,31 @@ A new version of a model's weights is published as a new package (`-v2`, ...) ne
 ### Synopsis
 
 ```text
-censoria classify [flags] <file | ->...
+censoria classify [flags] [--recursive] <file | dir | ->...
 censoria worker   [flags]
 censoria models   [flags]
+censoria doctor   [flags]
 censoria update   [--check]
+censoria completions bash|zsh|fish
 censoria version
+censoria --version
 censoria help
 ```
 
-`censoria --help` lists every command, flag, environment variable, and example.
+`censoria <command> -h` lists the flags of a command, and `censoria help` lists everything. Flags can also go before the command: `censoria --pretty models` is the same as `censoria models --pretty`.
+
+### Shell Completions
+
+`censoria completions` prints a completion script for commands, flag names, and file paths. Flag names are read from `censoria <command> -h` while you type, so they always match the installed version. Add the line for your shell:
+
+```bash
+# bash (~/.bashrc)
+source <(censoria completions bash)
+# zsh (~/.zshrc, after compinit)
+source <(censoria completions zsh)
+# fish
+censoria completions fish > ~/.config/fish/completions/censoria.fish
+```
 
 ### Configuration
 
@@ -240,23 +264,24 @@ The flag wins when both a flag and its environment variable are set.
 | :--- | :--- | :--- | :--- |
 | `--models-dir` | `CENSORIA_MODELS_DIR` | `./models`, else `models/` next to the binary | Directory with one subdirectory per model |
 | `--model` | `CENSORIA_MODEL` | the only model in `--models-dir` | Model to use; required when `--models-dir` has more than one. Repeat the flag or separate names with commas to run several models on each image |
-| `--combine` | `CENSORIA_COMBINE` | `mean` | How the `nsfw_score` of several models becomes one: `mean`, `max`, or `none` |
+| `--combine` | `CENSORIA_COMBINE` | `mean` | How the category scores of several models become one: `mean`, `max`, or `none` |
 | `--ort-lib` | `ORT_DYLIB_PATH` | next to the `censoria` binary | Path to the ONNX Runtime shared library |
 | `--max-bytes` | `CENSORIA_MAX_BYTES` | 26214400 | Max accepted input size in bytes; 0 disables the limit |
 | `--concurrency` | `CENSORIA_CONCURRENCY` | CPU count | Worker requests processed at once |
 | `--sessions` | `CENSORIA_SESSIONS` | 1 | ONNX Runtime sessions per model; each runs one inference at a time and adds the memory of one model |
 | `--intra-threads` | `CENSORIA_INTRA_THREADS` | 0 | ONNX Runtime threads per session; 0 uses the runtime default (one per physical core). With several sessions, keep `sessions × intra-threads` close to the number of cores |
 | `--shutdown-timeout-ms` | `CENSORIA_SHUTDOWN_TIMEOUT_MS` | 10000 | Worker: time running requests get to finish after `SIGINT` or `SIGTERM`; 0 waits indefinitely |
-| `--pretty` | — | off | Pretty-print JSON output; ignored in worker mode |
+| `--pretty` | `CENSORIA_PRETTY` | false | Pretty-print CLI JSON output with 2-space indentation; ignored in worker mode |
+| `--recursive` | — | false | `classify`: include the subdirectories of a directory |
 
 Supported image formats are JPEG, PNG, and WebP. The EXIF orientation is applied before classification. Images wider or taller than 16384 pixels are rejected.
 
 ### Classify Images
 
 ```bash
-./censoria classify --model open-nsfw ./photo.jpg
-./censoria classify --model marqo-384 ./a.jpg ./b.webp ./c.png
-cat ./photo.jpg | ./censoria classify --model open-nsfw -
+censoria classify --model open-nsfw ./photo.jpg
+censoria classify --model marqo-384 ./a.jpg ./b.webp ./c.png
+cat ./photo.jpg | censoria classify --model open-nsfw -
 ```
 
 `classify` loads the model once and prints one JSON line per file, in input order (one indented object per file with `--pretty`). Formatted for readability:
@@ -268,6 +293,7 @@ cat ./photo.jpg | ./censoria classify --model open-nsfw -
   "data": {
     "model": "marqo-384",
     "nsfw_score": 0.953651,
+    "category_scores": { "nsfw": 0.953651 },
     "scores": { "NSFW": 0.953651, "SFW": 0.046349 },
     "image": { "width": 862, "height": 738 },
     "timings_ms": { "decode": 8.78, "preprocess": 22.03, "wait": 0.0, "inference": 104.31, "total": 135.13 }
@@ -275,22 +301,30 @@ cat ./photo.jpg | ./censoria classify --model open-nsfw -
 }
 ```
 
-A file that fails gets an `error` line and the other files are still processed; the exit code is 1 if any file failed.
+### Classify in Batch
+
+A directory stands for the JPEG, PNG, and WebP files inside it, found by extension and sorted by path; `--recursive` includes subdirectories. Files and directories can be mixed.
 
 ```bash
-./censoria classify --model open-nsfw ./inbox/*.jpg | jq -r 'select(.ok and .data.nsfw_score >= 0.7) | .file'
+censoria classify --model open-nsfw --recursive ./inbox ./extra.jpg
+```
+
+A file that fails gets an `error` line and the other files are still processed; the exit code is 1 if any file failed. Files run one after another, because one inference already uses every core.
+
+```bash
+censoria classify --model open-nsfw ./inbox | jq -r 'select(.ok and .data.nsfw_score >= 0.7) | .file'
 ```
 
 ### Several Models
 
 ```bash
-./censoria classify --model open-nsfw,marqo-384 ./photo.jpg
-./censoria classify --model open-nsfw --model marqo-384 --combine max ./photo.jpg
+censoria classify --model open-nsfw,marqo-384 ./photo.jpg
+censoria classify --model open-nsfw --model marqo-384 --combine max ./photo.jpg
 ```
 
-With more than one model, each image is decoded once and run through every model in the order given. `data.results` has the result of each model, and `data.nsfw_score` combines their `nsfw_score`:
+With more than one model, each image is decoded once and run through every model in the order given. `data.results` has the result of each model, and `data.category_scores` combines their scores, one category at a time:
 
-| `--combine` | `data.nsfw_score` |
+| `--combine` | `data.category_scores` and `data.nsfw_score` |
 | :--- | :--- |
 | `mean` | Mean of the models' scores |
 | `max` | Highest of the models' scores |
@@ -304,16 +338,19 @@ With more than one model, each image is decoded once and run through every model
     "models": ["open-nsfw", "marqo-384"],
     "combine": "mean",
     "nsfw_score": 0.074745,
+    "category_scores": { "nsfw": 0.074745 },
     "results": [
       {
         "model": "open-nsfw",
         "nsfw_score": 0.036631,
+        "category_scores": { "nsfw": 0.036631 },
         "scores": { "nsfw": 0.036631, "sfw": 0.963369 },
         "timings_ms": { "preprocess": 1.42, "wait": 0.0, "inference": 71.42 }
       },
       {
         "model": "marqo-384",
         "nsfw_score": 0.11286,
+        "category_scores": { "nsfw": 0.11286 },
         "scores": { "NSFW": 0.11286, "SFW": 0.88714 },
         "timings_ms": { "preprocess": 6.38, "wait": 0.0, "inference": 168.83 }
       }
@@ -326,18 +363,28 @@ With more than one model, each image is decoded once and run through every model
 
 If any model fails, the whole image fails with that model's error. A model name listed twice is rejected with `ERR_INVALID_REQUEST`.
 
+### Categories
+
+A model scores the categories declared in its `model.json`. The bundled models declare only `nsfw`; a model you add can declare others, such as `gore`, or several at once ([Model Spec](docs/ARCHITECTURE.md#model-spec-modeljson)).
+
+With several models, each category combines only the models that declare it, so a gore model never changes `nsfw_score`. When no model covers `nsfw`, `nsfw_score` is `null`, not 0: nudity was not measured.
+
+```json
+{ "nsfw_score": null, "category_scores": { "gore": 0.912044 } }
+```
+
 ### List Models
 
 ```bash
-./censoria models --models-dir ./models
+censoria models --models-dir ./models
 ```
 
-`models` lists every subdirectory of `--models-dir` that has a `model.json`, with `name`, `valid`, `kind`, `labels`, `positive`, `onnx_present`, and `source`. An invalid `model.json` is listed with `"valid": false` and its `error`, so `models` is also the way to check a model you added.
+`models` lists every subdirectory of `--models-dir` that has a `model.json`, with `name`, `valid`, `kind`, `labels`, `positive` (the labels of `nsfw`, or `null`), `categories`, `onnx_present`, and `source`. An invalid `model.json` is listed with `"valid": false` and its `error`, so `models` is also the way to check a model you added.
 
 ### Persistent Worker Mode
 
 ```bash
-./censoria worker --concurrency 4
+censoria worker --concurrency 4
 ```
 
 ```json
@@ -352,6 +399,22 @@ On `stdin` EOF the worker finishes every request already read, flushes `stdout`,
 On the first `SIGINT` or `SIGTERM` the worker stops starting requests: queued requests, and requests read after the signal, receive `ERR_SHUTTING_DOWN`, while running requests continue for up to `--shutdown-timeout-ms`. When the time is up, or on a second `SIGINT` or `SIGTERM`, the requests still running receive `ERR_SHUTTING_DOWN`. Then the worker flushes `stdout` and exits 1 if any request received `ERR_SHUTTING_DOWN`, or 0 otherwise. Every request the worker has read gets exactly one response, and no line is cut; lines still unread in `stdin` when the worker exits get none, so treat a request without a response as not processed. On Windows, Ctrl+C, Ctrl+Break, and closing the console are handled the same way; `TerminateProcess` (Task Manager, `Child::kill`) cannot be intercepted and ends the worker at once.
 
 See [Architecture and Protocol](docs/ARCHITECTURE.md#worker-protocol-censoria-worker) for every operation, its fields, and more examples.
+
+### Environment Check (`doctor`)
+
+```bash
+censoria doctor
+```
+
+`doctor` loads the ONNX Runtime library and then every model in `--models-dir`, one at a time, which also checks each `sha256`. When everything loads, `data` has the fields of `version` plus:
+
+| Field | Meaning |
+| :--- | :--- |
+| `runtime_path` | The ONNX Runtime library that was loaded |
+| `models_dir` | The models directory |
+| `models` | `name` and `categories` of every model |
+
+Otherwise it fails with the first problem, in this order: `ERR_RUNTIME_MISSING`, `ERR_INVALID_CONFIG` (models directory missing or empty), or `ERR_MODEL_INVALID`, which names every model that did not load.
 
 ### Error Output
 
@@ -373,8 +436,9 @@ The `message` always starts with the error code. In worker mode the failing requ
 ## Reading the Results
 
 1. `ok`: if `false`, the image was not classified; read `error.code`.
-2. `data.nsfw_score`: the probability, between 0 and 1, that the model gives to its positive labels. Higher means more likely adult content.
-3. `data.scores`: the score of every label, for models with more than two labels or when you need the negative score.
+2. `data.nsfw_score`: the probability, between 0 and 1, that the model gives to its `nsfw` labels. Higher means more likely adult content. `null` means no model that ran covers nudity.
+3. `data.category_scores`: the same reading for every category the models cover.
+4. `data.scores`: the score of every label, for models with more than two labels or when you need the negative score.
 
 Scores of different models are not comparable: a threshold chosen for one model does not carry over to another. Choose a threshold per model, or per combination of models, on images like the ones your users send. As a starting point, these are the results of the bundled models on the test set described in [Benchmarks](docs/BENCHMARKS.md#accuracy):
 
@@ -399,7 +463,8 @@ Scores of different models are not comparable: a threshold chosen for one model 
 | `file` | `string` | The path as given, or `-` for stdin (CLI only) |
 | `ok` | `bool` | `false` when this image failed; see `error` |
 | `data.model` | `string` | Name of the model that produced the scores |
-| `data.nsfw_score` | `float` | Sum of the scores of the positive labels, in [0, 1], 6 decimals |
+| `data.nsfw_score` | `float \| null` | `data.category_scores.nsfw`, or `null` when the model does not cover `nsfw` |
+| `data.category_scores` | `object` | Score of every category of the model: the sum of the scores of its labels, in [0, 1], 6 decimals |
 | `data.scores` | `object` | Score of every label, in [0, 1], 6 decimals |
 | `data.image` | `object` | `width` and `height` in pixels, after the EXIF orientation |
 | `data.timings_ms` | `object` | Per-stage durations in milliseconds |
@@ -410,8 +475,9 @@ Scores of different models are not comparable: a threshold chosen for one model 
 | :--- | :--- | :--- |
 | `data.models` | `string[]` | Names of the models, in the order they ran |
 | `data.combine` | `string` | `mean`, `max`, or `none` |
-| `data.nsfw_score` | `float` | Combined score, 6 decimals; absent with `none` |
-| `data.results` | `object[]` | One per model: `model`, `nsfw_score`, `scores`, and `timings_ms` with `preprocess`, `wait`, and `inference` |
+| `data.nsfw_score` | `float \| null` | `data.category_scores.nsfw`, or `null` when no model covers `nsfw`; absent with `none` |
+| `data.category_scores` | `object` | Combined score of every category, from the models that declare it, 6 decimals; absent with `none` |
+| `data.results` | `object[]` | One per model: `model`, `nsfw_score`, `category_scores`, `scores`, and `timings_ms` with `preprocess`, `wait`, and `inference` |
 | `data.image` | `object` | `width` and `height` in pixels, after the EXIF orientation |
 | `data.timings_ms` | `object` | `decode` (once for all models) and `total` |
 
@@ -474,7 +540,8 @@ Scores of different models are not comparable: a threshold chosen for one model 
 
 1. Run `cargo fmt` and `cargo clippy --all-targets`.
 2. Run the tests: `ORT_DYLIB_PATH=/path/to/libonnxruntime.so cargo test`. The tests use a tiny model in `tests/fixtures`; without `ORT_DYLIB_PATH`, the tests that run it are skipped.
-3. Open an issue or pull request describing the change and its test coverage.
+3. Test the installer offline: `sh scripts/test_install.sh ./install.sh`.
+4. Open an issue or pull request describing the change and its test coverage.
 
 ## License
 

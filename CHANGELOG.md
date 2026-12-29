@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Categories: with `"spec": 2`, `model.json` has `categories` (for example `{"nsfw": [...], "gore": [...]}`) instead of `positive`. `spec` 1 is still valid and means `nsfw` only. `v0.1.0` rejects `spec` 2 models.
+- `classify` returns `category_scores`, per model and combined. With several models, each category combines only the models that declare it, so a gore model does not change `nsfw_score`. `censoria models` lists `categories`.
+- `censoria doctor` loads the ONNX Runtime library and every model, and names the models that fail.
+- `censoria completions bash|zsh|fish` prints a shell completion script for commands, flag names, and file paths.
+- `classify` accepts directories (`--recursive` for subdirectories) and classifies the JPEG, PNG, and WebP files inside them, in path order.
+- Flags can go before the command: `censoria --pretty models` is the same as `censoria models --pretty`.
+- `CENSORIA_PRETTY` sets `--pretty`.
+
+### Changed
+
+- `nsfw_score`, and `positive` in `censoria models`, are `null` for a model without the `nsfw` category. This only happens with `spec` 2 models; consumers that read them as a number or a list must handle `null`.
+- `censoria <command> -h` prints the flags of that command instead of the full help screen.
+
+### Fixed
+
+- `censoria update` ignored extra arguments and ran the update. It now rejects them before any network request.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added
@@ -26,4 +47,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Release archives for Linux (amd64, arm64), macOS (arm64), Windows (amd64), and Android (arm64), each with the ONNX Runtime library and the bundled models.
 - Standardized error catalog (`ERR_*`) and documentation (`README.md`, `ARCHITECTURE.md`, `ERROR_CODES.md`, `BENCHMARKS.md`).
 
+[Unreleased]: https://github.com/Irithell/censoria/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/Irithell/censoria/releases/tag/v0.1.0
