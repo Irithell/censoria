@@ -4,7 +4,6 @@
   <a href="../README.md"><img src="https://img.shields.io/badge/README-1e1e2e?style=flat-square&logo=github&logoColor=cdd6f4" alt="README" /></a>
   <a href="ARCHITECTURE.md"><img src="https://img.shields.io/badge/Architecture-89b4fa?style=flat-square&logo=readthedocs&logoColor=181825" alt="Architecture" /></a>
   <a href="ERROR_CODES.md"><img src="https://img.shields.io/badge/Error_Codes-1e1e2e?style=flat-square&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNmMzhiYTgiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMjIgMTdhMiAyIDAgMCAxLTIgMkg2LjgyOGEyIDIgMCAwIDAtMS40MTQuNTg2bC0yLjIwMiAyLjIwMkEuNzEuNzEgMCAwIDEgMiAyMS4yODZWNWEyIDIgMCAwIDEgMi0yaDE2YTIgMiAwIDAgMSAyIDJ6Ii8+PHBhdGggZD0iTTEyIDE1aC4wMSIvPjxwYXRoIGQ9Ik0xMiA3djQiLz48L3N2Zz4=" alt="Error Codes" /></a>
-  <a href="BENCHMARKS.md"><img src="https://img.shields.io/badge/Benchmarks-1e1e2e?style=flat-square&logo=speedtest&logoColor=a6e3a1" alt="Benchmarks" /></a>
 </p>
 
 ---
@@ -75,10 +74,10 @@ The models of one image run one after another, in the order given; one session a
 ## Algorithmic Details
 
 1. **Training-equivalent preprocessing:** the resize and crop rules follow torchvision's `Resize(int)` and `CenterCrop`, which timm and most PyTorch image models use at evaluation time. The shorter side is scaled to `size` and the longer side is truncated, not rounded; the crop offset rounds half to even. A model exported from PyTorch therefore receives the tensor it was evaluated with.
-2. **Decoder differences:** JPEG decoders differ by a few intensity levels on some pixels. Compared with Pillow (`libjpeg-turbo`) on the same JPEG files, scores differ by a median of 0.0003 to 0.002 depending on the model, and no tested image crossed the 0.5 threshold. On identical pixels the difference is below 0.005.
-3. **Same results on every platform:** decoding, resizing, and normalization are pure Rust with no platform-specific code path, and the ONNX Runtime CPU provider is deterministic for a fixed thread count. Scores on Linux amd64 and Android arm64 match to 6 decimals.
+2. **Decoder differences:** JPEG decoders differ by a few intensity levels on some pixels. Scores can therefore differ slightly from those of the original framework on the same file.
+3. **Platform independence:** decoding, resizing, and normalization are pure Rust with no platform-specific code path, and the ONNX Runtime CPU provider is deterministic for a fixed thread count. Models with 8-bit weights use different integer instructions on each CPU, so their last decimals can differ between platforms.
 4. **Session pool:** each model has `--sessions` ONNX Runtime sessions. A session runs one inference at a time; a request takes any idle session, or waits on the next one in turn. `timings_ms.wait` reports that wait. Changing `--intra-threads` can change the last decimal of a score, because floating-point sums run in a different order.
-5. **Model integrity:** `model.onnx` is read once per load. When `model.json` has `sha256`, the hash of the file is compared before any session is created, and a mismatch stops the load with `ERR_MODEL_INVALID`. Hashing adds about 100 ms per 22 MB model on a desktop CPU, once per process for the CLI and once per model for the worker.
+5. **Model integrity:** `model.onnx` is read once per load. When `model.json` has `sha256`, the hash of the file is compared before any session is created, and a mismatch stops the load with `ERR_MODEL_INVALID`. The check runs once per process for the CLI and once per model for the worker.
 
 ## Model Spec (`model.json`)
 

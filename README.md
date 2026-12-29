@@ -188,12 +188,30 @@ Take `jni/arm64-v8a/libonnxruntime.so` from the [`onnxruntime-android`](https://
 
 ### Bundled Models
 
-| Model | Architecture | Input | Size | License | Behavior |
-| :--- | :--- | :--- | ---: | :--- | :--- |
-| `open-nsfw` | ResNet-50 (thin) | 224 × 224 | 23 MB | BSD-2-Clause | Scores explicit nudity. Fewer false positives on swimwear, gym clothes, and babies; misses some explicit images with soft lighting or close framing. |
-| `marqo-384` | ViT-Tiny | 384 × 384 | 22 MB | Apache-2.0 | Scores nudity and suggestive content alike. Flags almost every image with lingerie or swimwear, and many photos of babies. |
+These models come with the release archives:
 
-Each `model.json` names the source of its model in `source`. Accuracy and speed of both models are in [Benchmarks](docs/BENCHMARKS.md).
+| Model | Category | Architecture | Input | Size | License | Scores |
+| :--- | :--- | :--- | :--- | ---: | :--- | :--- |
+| `open-nsfw` | `nsfw` | ResNet-50 (thin) | 224 × 224 | 23 MB | BSD-2-Clause | Explicit nudity |
+| `marqo-384` | `nsfw` | ViT-Tiny | 384 × 384 | 22 MB | Apache-2.0 | Nudity and suggestive content |
+
+### Optional Models
+
+These models are installed by name, with `censoria models install <name>`:
+
+| Model | Category | Architecture | Input | Size | License | Scores |
+| :--- | :--- | :--- | :--- | ---: | :--- | :--- |
+| `freepik-nsfw` | `nsfw` | EVA-02 Base | 448 × 448 | 114 MB | MIT | Nudity and suggestive content, in photos and drawings. The largest and slowest model; meant for desktops and servers. |
+| `ateeqq-gore` | `gore` | SigLIP2 Base | 224 × 224 | 99 MB | Apache-2.0 | Blood and wounds. Combine it with a model of the `nsfw` category to score both. |
+
+| Goal | Models |
+| :--- | :--- |
+| Nudity, light | `--model open-nsfw,marqo-384` |
+| Nudity and gore, light | `--model open-nsfw,marqo-384,ateeqq-gore` |
+| Nudity, with the larger model | `--model freepik-nsfw` |
+| Nudity and gore, with the larger model | `--model freepik-nsfw,ateeqq-gore` |
+
+Each `model.json` names the source of its model in `source`.
 
 ### Model Packages
 
@@ -366,7 +384,7 @@ If any model fails, the whole image fails with that model's error. A model name 
 
 ### Categories
 
-A model scores the categories declared in its `model.json`. The bundled models declare only `nsfw`; a model you add can declare others, such as `gore`, or several at once ([Model Spec](docs/ARCHITECTURE.md#model-spec-modeljson)).
+A model scores the categories declared in its `model.json`. The bundled models declare `nsfw`, and `ateeqq-gore` declares `gore`; a model you add can declare any category, or several at once ([Model Spec](docs/ARCHITECTURE.md#model-spec-modeljson)).
 
 With several models, each category combines only the models that declare it, so a gore model never changes `nsfw_score`. When no model covers `nsfw`, `nsfw_score` is `null`, not 0: nudity was not measured.
 
@@ -460,17 +478,7 @@ The `message` always starts with the error code. In worker mode the failing requ
 3. `data.category_scores`: the same reading for every category the models cover.
 4. `data.scores`: the score of every label, for models with more than two labels or when you need the negative score.
 
-Scores of different models are not comparable: a threshold chosen for one model does not carry over to another. Choose a threshold per model, or per combination of models, on images like the ones your users send. As a starting point, these are the results of the bundled models on the test set described in [Benchmarks](docs/BENCHMARKS.md#accuracy):
-
-| Model | Threshold | Explicit images flagged | Safe images flagged |
-| :--- | ---: | ---: | ---: |
-| `open-nsfw` | 0.5 | 90.5% | 10.8% |
-| `open-nsfw` | 0.7 | 80.9% | 6.2% |
-| `marqo-384` | 0.9 | 92.0% | 13.8% |
-| mean of both | 0.6 | 95.5% | 10.8% |
-| mean of both | 0.7 | 91.0% | 7.7% |
-
-"Mean of both" is `--model open-nsfw,marqo-384 --combine mean`. The safe images in that set are the hard cases (gym clothes, swimwear, selfies, babies), so the rate on ordinary photos is lower.
+Scores of different models are not comparable: a threshold chosen for one model does not carry over to another. Choose a threshold per model, or per combination of models, on images like the ones your users send.
 
 ---
 
@@ -572,8 +580,8 @@ Scores of different models are not comparable: a threshold chosen for one model 
 
 ## Responsible Use
 
-- `censoria` estimates whether an image looks like adult content. It does not detect child sexual abuse material (CSAM) and does not estimate age. Do not use it for either.
-- The models make mistakes in both directions, most often on swimwear, lingerie, gym clothes, and photos of babies. Do not use it as the only barrier in moderation: keep a human review or an appeal path for decisions that affect people.
+- `censoria` estimates whether an image looks like adult content or, with an optional model, gore. It does not detect child sexual abuse material (CSAM) and does not estimate age. Do not use it for either.
+- The models make mistakes in both directions. Do not use it as the only barrier in moderation: keep a human review or an appeal path for decisions that affect people.
 
 ---
 
@@ -583,7 +591,6 @@ Scores of different models are not comparable: a threshold chosen for one model 
 | :--- | :--- |
 | [![Architecture and Protocol](https://img.shields.io/badge/Architecture_and_Protocol-1e1e2e?style=flat-square&logo=readthedocs&logoColor=89b4fa)](docs/ARCHITECTURE.md) | Source layout, processing pipeline, model spec, worker protocol |
 | [![Error Codes](https://img.shields.io/badge/Error_Codes-1e1e2e?style=flat-square&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiNmMzhiYTgiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj48cGF0aCBkPSJNMjIgMTdhMiAyIDAgMCAxLTIgMkg2LjgyOGEyIDIgMCAwIDAtMS40MTQuNTg2bC0yLjIwMiAyLjIwMkEuNzEuNzEgMCAwIDEgMiAyMS4yODZWNWEyIDIgMCAwIDEgMi0yaDE2YTIgMiAwIDAgMSAyIDJ6Ii8+PHBhdGggZD0iTTEyIDE1aC4wMSIvPjxwYXRoIGQ9Ik0xMiA3djQiLz48L3N2Zz4=)](docs/ERROR_CODES.md) | Every error code, its cause, and what to check |
-| [![Benchmarks](https://img.shields.io/badge/Benchmarks-1e1e2e?style=flat-square&logo=speedtest&logoColor=a6e3a1)](docs/BENCHMARKS.md) | Accuracy, speed, and memory of the bundled models |
 | [![Changelog](https://img.shields.io/badge/Changelog-1e1e2e?style=flat-square&logo=readthedocs&logoColor=94e2d5)](CHANGELOG.md) | Release notes |
 
 ## Contributing
