@@ -197,22 +197,20 @@ Each `model.json` names the source of its model in `source`. Accuracy and speed 
 
 ### Model Packages
 
-The release archives already include the bundled models. A build from source, or an install that lost a model, gets them from the [`models`](https://github.com/Irithell/censoria/releases/tag/models) release:
-
-| Package | Contents |
-| :--- | :--- |
-| `open-nsfw-v1.tar.gz` | `open-nsfw/` with `model.json`, `model.onnx`, `LICENSE` |
-| `marqo-384-v1.tar.gz` | `marqo-384/` with `model.json`, `model.onnx`, `LICENSE` |
-| `checksums.sha256` | SHA-256 of every package |
-
-Download a package and extract it into the models directory:
+Models are published as packages in the [`models`](https://github.com/Irithell/censoria/releases/tag/models) release, separate from the program. The release archives already include the bundled models; every other model is installed by name:
 
 ```bash
-curl -fsSLO https://github.com/Irithell/censoria/releases/download/models/open-nsfw-v1.tar.gz
-tar -xzf open-nsfw-v1.tar.gz -C models/
+censoria models available          # what can be installed
+censoria models install marqo-384
+censoria models update --check     # compare the installed models with the published ones
+censoria models update             # update all of them, or only the names given
 ```
 
-A new version of a model's weights is published as a new package (`-v2`, ...) next to the old one.
+`install` and `update` pick the newest version this `censoria` can run, check its SHA-256, and move the files into `--models-dir`. If a file cannot be replaced, the previous files are restored. Files you added to the directory of a model are kept.
+
+A model you edited, or one that did not come from a package, is never replaced unless you pass `--force`. A running worker keeps the version it loaded until it restarts.
+
+To install by hand, download `<name>-v<version>.tar.gz`, check it against `checksums.sha256`, and extract it into the models directory. `manifest.json`, in the same release, describes every package.
 
 ### Adding a Model
 
@@ -233,6 +231,9 @@ A new version of a model's weights is published as a new package (`-v2`, ...) ne
 censoria classify [flags] [--recursive] <file | dir | ->...
 censoria worker   [flags]
 censoria models   [flags]
+censoria models available
+censoria models install [--force] <name>...
+censoria models update  [--check] [--force] [name]...
 censoria doctor   [flags]
 censoria update   [--check]
 censoria completions bash|zsh|fish
@@ -381,6 +382,25 @@ censoria models --models-dir ./models
 
 `models` lists every subdirectory of `--models-dir` that has a `model.json`, with `name`, `valid`, `kind`, `labels`, `positive` (the labels of `nsfw`, or `null`), `categories`, `onnx_present`, and `source`. An invalid `model.json` is listed with `"valid": false` and its `error`, so `models` is also the way to check a model you added.
 
+### Install and Update Models
+
+```bash
+censoria models install marqo-384
+censoria models update
+```
+
+`install` and `update` print one JSON line per model. A model that fails gets an `error` line and the others continue; the exit code is 1 if any failed.
+
+```json
+{ "model": "marqo-384", "ok": true, "data": { "installed": true, "version": 1, "path": "models/marqo-384" } }
+```
+
+```json
+{ "model": "open-nsfw", "ok": true, "data": { "updated": false, "version": 1, "latest_version": 1, "reason": "up_to_date" } }
+```
+
+See [`models available`, `install`, and `update` Fields](#models-available-install-and-update-fields).
+
 ### Persistent Worker Mode
 
 ```bash
@@ -490,6 +510,36 @@ Scores of different models are not comparable: a threshold chosen for one model 
 | `wait` | `float` | Time spent waiting for a free session (worker only; 0 in the CLI) |
 | `inference` | `float` | Time spent running the model and reading its output |
 | `total` | `float` | Total time for the image, from reading to the scores |
+
+### `models available`, `install`, and `update` Fields
+
+`models available` returns `data.models_dir` and `data.models[]`:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `name` | `string` | Name used by `install`, `update`, and `--model` |
+| `version` | `int` | Newest version this `censoria` can run |
+| `supported` | `bool` | `false` when every version needs a newer `censoria`; `version` is then the newest one published |
+| `categories` | `object \| null` | Labels of each category; `null` when not supported |
+| `license` | `string` | SPDX identifier of the model's license |
+| `size` | `int` | Download size in bytes |
+| `source` | `string \| null` | Origin of the model |
+| `installed` | `bool` | Whether `--models-dir` has a model with this name |
+| `installed_version` | `int \| null` | `null` when not installed, edited, or not from a package |
+
+`models install` and `models update` return, per model:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `installed` | `bool` | `install`: whether the model was installed now |
+| `updated` | `bool` | `update`: whether the model was replaced |
+| `update_available` | `bool` | `update --check` only |
+| `version` | `int \| null` | Installed version |
+| `latest_version` | `int` | `update`: newest version this `censoria` can run |
+| `previous_version` | `int \| null` | After an update |
+| `new_version` | `int` | After an update |
+| `path` | `string` | After an install or an update: directory of the model |
+| `reason` | `string` | Why nothing changed: `up_to_date`, `newer_than_latest`, `modified` (use `--force`), or `not_published` (a model of your own) |
 
 ### `update` Fields
 
