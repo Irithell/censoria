@@ -54,6 +54,7 @@ pub struct Opts {
     pub shutdown_timeout_ms: u64,
     pub files: Vec<String>,
     pub check: bool,
+    pub force: bool,
     pub recursive: bool,
 }
 
@@ -100,6 +101,7 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> Result<Opts> {
         shutdown_timeout_ms: env_num("CENSORIA_SHUTDOWN_TIMEOUT_MS", 10000)?,
         files: Vec::new(),
         check: false,
+        force: false,
         recursive: false,
     };
     let mut models_flag = Vec::new();
@@ -112,6 +114,7 @@ pub fn parse_opts(mut parser: lexopt::Parser) -> Result<Opts> {
             }
             Long("pretty") => PRETTY.store(true, Ordering::Relaxed),
             Long("check") => o.check = true,
+            Long("force") => o.force = true,
             Long("recursive") => o.recursive = true,
             Long("ort-lib") => o.ort_lib = Some(parser.value().map_err(bad)?.into()),
             Long("max-bytes") => o.max_bytes = parser.value().map_err(bad)?.parse().map_err(bad)?,

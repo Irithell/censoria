@@ -5,6 +5,7 @@ mod completions;
 mod config;
 mod errors;
 mod model;
+mod packages;
 mod preprocess;
 mod update;
 mod worker;
@@ -41,7 +42,8 @@ const BANNER: &str = r"
    \___|\___||_| |_||___/ \___/ |_|   |_| \__,_|
 ";
 
-/// Name, arguments, and description of every command, in the order of the help screen.
+/// Name, arguments, and description of every command and subcommand, in the order of the help
+/// screen.
 const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "classify",
@@ -57,6 +59,17 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "models",
         "[flags]",
         "List the models found in the models directory",
+    ),
+    (
+        "models available",
+        "",
+        "List the models that can be installed",
+    ),
+    ("models install", "<name>...", "Download and install models"),
+    (
+        "models update",
+        "[--check] [name]...",
+        "Update the installed models, or only the ones named",
     ),
     (
         "doctor",
@@ -95,7 +108,8 @@ const FLAGS: &[(&[&str], &str)] = &[
                             Worker: time running requests get after SIGINT/SIGTERM, 0 waits
                             indefinitely (default: 10000)"),
     (&["classify", "models", "doctor", "update", "version"], "    --pretty                Pretty-print CLI JSON output (ignored in worker mode)"),
-    (&["update"], "    --check                 Only report whether a newer release exists"),
+    (&["update", "models"], "    --check                 update, models update: only report whether a newer version exists"),
+    (&["models"], "    --force                 models install, models update: replace a model you edited"),
 ];
 
 const HELP_END: &str =
@@ -124,6 +138,7 @@ EXAMPLES:
     cat ./photo.jpg | censoria classify --model open-nsfw --pretty -
     censoria worker --model open-nsfw --concurrency 4
     censoria models --pretty
+    censoria models install marqo-384
     censoria doctor
     censoria update --check
 ";
@@ -142,12 +157,18 @@ fn print_help() {
     print!("{HELP_END}");
 }
 
-/// Prints the usage and the flags of one command.
-fn print_command_help(name: &str, args: &str, about: &str) {
-    println!(
-        "{about}\n\nUSAGE:\n    {}",
-        format!("censoria {name} {args}").trim_end()
-    );
+/// Prints the usage, with the subcommands, and the flags of one command.
+fn print_command_help(name: &str) {
+    println!("USAGE:");
+    let prefix = format!("{name} ");
+    for (cmd, args, about) in COMMANDS {
+        if *cmd == name || cmd.starts_with(&prefix) {
+            println!(
+                "    {}\n        {about}",
+                format!("censoria {cmd} {args}").trim_end()
+            );
+        }
+    }
     let mut flags = FLAGS
         .iter()
         .filter(|(cmds, _)| cmds.contains(&name))
@@ -198,7 +219,7 @@ fn run() -> i32 {
         Ok(o) => o,
         Err(e) => return fail(&e),
     };
-    let Some((name, args, about)) = COMMANDS.iter().find(|c| c.0 == opts.command) else {
+    let Some((name, ..)) = COMMANDS.iter().find(|c| c.0 == opts.command) else {
         return fail(&Error::new(
             ERR_INVALID_REQUEST,
             match opts.command.as_str() {
@@ -208,7 +229,7 @@ fn run() -> i32 {
         ));
     };
     if opts.help {
-        print_command_help(name, args, about);
+        print_command_help(name);
         return 0;
     }
     let data = match *name {
@@ -225,6 +246,7 @@ fn run() -> i32 {
             }
             Err(e) => Err(e),
         },
+        "models" if !opts.files.is_empty() => return packages::run(&opts),
         "models" => models_data(&opts.models_dir),
         "doctor" => doctor(&opts),
         "update" => match opts.files.first() {

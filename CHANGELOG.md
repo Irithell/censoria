@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Categories: with `"spec": 2`, `model.json` has `categories` (for example `{"nsfw": [...], "gore": [...]}`) instead of `positive`. `spec` 1 is still valid and means `nsfw` only. `v0.1.0` rejects `spec` 2 models.
 - `classify` returns `category_scores`, per model and combined. With several models, each category combines only the models that declare it, so a gore model does not change `nsfw_score`. `censoria models` lists `categories`.
+- `censoria models available` lists the models that can be installed, and `censoria models install <name>...` downloads the newest version this `censoria` can run, checks its SHA-256, and installs it. `censoria models update [name]...` updates the installed models, and `--check` only reports. A model you edited is only replaced with `--force`; `install` refuses it with the new `ERR_MODEL_EXISTS`.
+- The `models` release has a `manifest.json` with the version, license, size, SHA-256, and `model.json` of every package.
 - `censoria doctor` loads the ONNX Runtime library and every model, and names the models that fail.
 - `censoria completions bash|zsh|fish` prints a shell completion script for commands, flag names, and file paths.
 - `classify` accepts directories (`--recursive` for subdirectories) and classifies the JPEG, PNG, and WebP files inside them, in path order.
@@ -20,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `nsfw_score`, and `positive` in `censoria models`, are `null` for a model without the `nsfw` category. This only happens with `spec` 2 models; consumers that read them as a number or a list must handle `null`.
+- `censoria models` rejects unknown arguments with `ERR_INVALID_REQUEST`. It used to ignore them.
 - `censoria <command> -h` prints the flags of that command instead of the full help screen.
 
 ### Fixed

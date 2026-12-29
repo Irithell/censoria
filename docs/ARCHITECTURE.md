@@ -17,6 +17,7 @@
 [![Classify Pipeline](https://img.shields.io/badge/Classify_Pipeline-1e1e2e?style=for-the-badge&labelColor=b4befe&color=181825)](#processing-pipeline-classify)
 [![Algorithmic Details](https://img.shields.io/badge/Algorithmic_Details-1e1e2e?style=for-the-badge&labelColor=cba6f7&color=181825)](#algorithmic-details)
 [![Model Spec](https://img.shields.io/badge/Model_Spec-1e1e2e?style=for-the-badge&labelColor=a6e3a1&color=181825)](#model-spec-modeljson)
+[![Model Packages](https://img.shields.io/badge/Model_Packages-1e1e2e?style=for-the-badge&labelColor=f9e2af&color=181825)](#model-packages-manifestjson)
 [![Worker Protocol](https://img.shields.io/badge/Worker_Protocol-1e1e2e?style=for-the-badge&labelColor=fab387&color=181825)](#worker-protocol-censoria-worker)
 
 </div>
@@ -34,12 +35,13 @@ src/classify.rs    Runtime and model selection, input reading, directory expansi
 src/completions.rs Shell completion scripts (bash, zsh, fish)
 src/worker.rs      stdio worker: stdin reader, bounded queue, thread pool, request dispatch, signal shutdown
 src/update.rs      censoria update: GitHub release lookup, download, checksum, file replacement with rollback
+src/packages.rs    censoria models available, install, and update: manifest, version detection
 src/errors.rs      Typed error catalog
 src/model.rs       model.json parsing and validation, SHA-256 check, ONNX Runtime session pool, postprocessing
 src/preprocess.rs  Decoding (JPEG, PNG, WebP), EXIF orientation, resize, center crop, normalization
 ```
 
-Dependencies: `ort` (`load-dynamic`, C API 31), `image` (decoders only), `fast_image_resize`, `sha2`, `serde`/`serde_json`, `lexopt`, `base64`, and `ctrlc` (signals). `update` adds `ureq` with `rustls` (`ring` provider, `webpki-roots` certificates), `tar` and `flate2` (Linux, macOS, Android) or `zip` (Windows). The ONNX Runtime library is loaded at runtime; it is not linked into the binary.
+Dependencies: `ort` (`load-dynamic`, C API 31), `image` (decoders only), `fast_image_resize`, `sha2`, `serde`/`serde_json`, `lexopt`, `base64`, and `ctrlc` (signals). `update` and `models install` add `ureq` with `rustls` (`ring` provider, `webpki-roots` certificates), `tar`, and `flate2`; on Windows, `update` also uses `zip`. The ONNX Runtime library is loaded at runtime; it is not linked into the binary.
 
 ## Processing Pipeline (`classify`)
 
@@ -123,6 +125,33 @@ The models of one image run one after another, in the order given; one session a
 | `positive` | non-empty subset of `labels` | `spec` 1. Same as `"categories": { "nsfw": [...] }`. |
 
 `censoria` `v0.1.0` reads only `spec` 1 and rejects `spec` 2 with `ERR_MODEL_INVALID`, so it never reports another category as `nsfw_score`. Use `spec` 1 for a model that covers only nudity and must work with `v0.1.0`.
+
+## Model Packages (`manifest.json`)
+
+The `models` release holds one `<name>-v<version>.tar.gz` per published version, with `<name>/model.json`, `<name>/model.onnx`, and `<name>/LICENSE`, and a `manifest.json` that describes them:
+
+```json
+{
+  "manifest": 1,
+  "models": [
+    {
+      "name": "marqo-384",
+      "version": 1,
+      "license": "Apache-2.0",
+      "size": 20784026,
+      "sha256": "<SHA-256 of the package>",
+      "model": { "spec": 1, "name": "marqo-384" }
+    }
+  ]
+}
+```
+
+`model` is the whole `model.json` of the package (shortened above). It serves two purposes:
+
+- **Compatibility:** a version is offered only if this binary accepts its `model.json`, so a model with a newer `spec` is never installed by a binary that cannot run it.
+- **Installed version:** an installed model is version N when its `model.json` has the same content as the one in the manifest, whatever its formatting, and its `model.onnx` matches the `sha256` in it. Anything else counts as modified. No record of installed versions is kept.
+
+The manifest has a fixed URL and does not use the GitHub API, so it does not count against the API rate limit. Published packages never change; new weights or a new `model.json` are a new version.
 
 ## Worker Protocol (`censoria worker`)
 

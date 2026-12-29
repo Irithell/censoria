@@ -18,9 +18,9 @@ use crate::{platform, VERSION_TAG};
 
 const REPO: &str = "Irithell/censoria";
 const USER_AGENT: &str = "censoria-updater";
-/// Caps on what is held in memory before the SHA-256 check (archives are ~50 MB).
+/// Caps on what is held in memory before the SHA-256 check (archives and model packages are 20 to 100 MB).
 const MAX_CHECKSUMS_BYTES: u64 = 64 << 10;
-const MAX_ARCHIVE_BYTES: u64 = 512 << 20;
+pub const MAX_ARCHIVE_BYTES: u64 = 512 << 20;
 const MAX_API_BYTES: u64 = 4 << 20;
 
 #[cfg(windows)]
@@ -30,13 +30,13 @@ pub const ARCHIVE_EXT: &str = "tar.gz";
 
 /// Where releases are read from. The environment overrides exist for the tests, which
 /// serve a fake release from a local HTTP server.
-struct Endpoints {
+pub struct Endpoints {
     api: String,
-    download: String,
+    pub download: String,
 }
 
 impl Endpoints {
-    fn from_env() -> Endpoints {
+    pub fn from_env() -> Endpoints {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
         Endpoints {
             api: var("CENSORIA_UPDATE_API")
@@ -83,13 +83,7 @@ pub fn run(check: bool) -> Result<Value> {
         .ok_or_else(|| Error::new(ERR_UPDATE_FAILED, format!("checksum not found for {asset}")))?;
     let archive = download(&agent, &format!("{base}/{asset}"), MAX_ARCHIVE_BYTES)
         .map_err(|e| Error::new(ERR_NETWORK, format!("{asset}: {e}")))?;
-    let actual = crate::model::hex(&Sha256::digest(&archive));
-    if actual != expected {
-        return Err(Error::new(
-            ERR_UPDATE_FAILED,
-            format!("checksum mismatch for {asset}: expected {expected}, got {actual}"),
-        ));
-    }
+    check_sha256(&archive, &expected, &asset)?;
 
     let exe = std::env::current_exe()
         .and_then(|p| p.canonicalize())
@@ -104,7 +98,18 @@ pub fn run(check: bool) -> Result<Value> {
     }))
 }
 
-fn agent() -> Result<ureq::Agent> {
+pub fn check_sha256(data: &[u8], expected: &str, asset: &str) -> Result<()> {
+    let actual = crate::model::hex(&Sha256::digest(data));
+    if !actual.eq_ignore_ascii_case(expected) {
+        return Err(Error::new(
+            ERR_UPDATE_FAILED,
+            format!("checksum mismatch for {asset}: expected {expected}, got {actual}"),
+        ));
+    }
+    Ok(())
+}
+
+pub fn agent() -> Result<ureq::Agent> {
     use ureq::tls::{Certificate, RootCerts, TlsConfig};
     // ring instead of aws-lc-rs keeps the Android and Windows builds free of CMake. rustls
     // deprecates it only for lacking post-quantum key exchange; the archive is checked by
@@ -142,7 +147,7 @@ fn agent() -> Result<ureq::Agent> {
         .user_agent(USER_AGENT)
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(30)))
-        .timeout_global(Some(Duration::from_secs(600)))
+        .timeout_global(Some(Duration::from_secs(1800)))
         .build()
         .new_agent())
 }
@@ -213,7 +218,7 @@ fn status_message(resp: &ureq::http::Response<ureq::Body>, status: u16) -> Strin
     }
 }
 
-fn download(agent: &ureq::Agent, url: &str, max: u64) -> std::result::Result<Vec<u8>, String> {
+pub fn download(agent: &ureq::Agent, url: &str, max: u64) -> std::result::Result<Vec<u8>, String> {
     let mut resp = agent.get(url).call().map_err(|e| e.to_string())?;
     let status = resp.status().as_u16();
     if status != 200 {
@@ -280,35 +285,56 @@ pub fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     }))
 }
 
-/// Unpacks the archive into a staging directory next to the binary, then moves every
-/// file into place. Each replaced file is kept as `<file>.old` until all moves succeed,
-/// so a failure puts the previous files back.
 fn install_archive(archive: &[u8], dir: &Path, exe: &Path) -> Result<()> {
+    let exe_name = exe.file_name().unwrap_or_default();
+    install_tree(
+        |staging| unpack(archive, staging),
+        dir,
+        &format!("censoria-{}", platform()),
+        dir,
+        |files| {
+            if !files.iter().any(|f| f.as_os_str() == exe_name) {
+                return Err(Error::new(
+                    ERR_UPDATE_FAILED,
+                    "archive: the censoria binary is missing",
+                ));
+            }
+            // the binary goes last: a failure before it leaves the old binary in place to retry
+            files.sort_by_key(|f| f.as_os_str() == exe_name);
+            Ok(())
+        },
+    )
+}
+
+/// Unpacks an archive into a staging directory inside `parent`, then moves every file under
+/// its `root` directory into `dest`, after `check` accepts the list. Each replaced file is
+/// kept as `<file>.old` until all moves succeed, so a failure puts the previous files back.
+pub fn install_tree(
+    unpack: impl FnOnce(&Path) -> std::io::Result<()>,
+    parent: &Path,
+    root: &str,
+    dest: &Path,
+    check: impl FnOnce(&mut Vec<PathBuf>) -> Result<()>,
+) -> Result<()> {
     let fail = |what: &str, e: &dyn std::fmt::Display| {
         Error::new(ERR_UPDATE_FAILED, format!("{what}: {e}"))
     };
-    let staging = dir.join(format!(".censoria-update-{}", std::process::id()));
+    let staging = parent.join(format!(".censoria-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(|e| fail("creating the staging directory", &e))?;
     let result = (|| {
-        unpack(archive, &staging).map_err(|e| fail("unpacking the archive", &e))?;
-        let root = staging.join(format!("censoria-{}", platform()));
+        unpack(&staging).map_err(|e| fail("unpacking the archive", &e))?;
+        let root = staging.join(root);
         let mut files = Vec::new();
         collect_files(&root, &mut files).map_err(|e| fail("reading the archive", &e))?;
-        let exe_name = exe.file_name().unwrap_or_default();
-        if !files.iter().any(|f| f.as_os_str() == exe_name) {
-            return Err(fail("archive", &"the censoria binary is missing"));
-        }
-        // the binary goes last: a failure before it leaves the old binary in place to retry
-        files.sort_by_key(|f| f.as_os_str() == exe_name);
-        replace_files(&root, dir, &files)
+        check(&mut files)?;
+        replace_files(&root, dest, &files)
     })();
     let _ = std::fs::remove_dir_all(&staging);
     result
 }
 
-#[cfg(not(windows))]
-fn unpack(archive: &[u8], dest: &Path) -> std::io::Result<()> {
+pub fn unpack_tar(archive: &[u8], dest: &Path) -> std::io::Result<()> {
     // unpack_in refuses entries with absolute paths or `..`
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
     for entry in tar.entries()? {
@@ -316,6 +342,9 @@ fn unpack(archive: &[u8], dest: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(not(windows))]
+use unpack_tar as unpack;
 
 #[cfg(windows)]
 fn unpack(archive: &[u8], dest: &Path) -> std::io::Result<()> {

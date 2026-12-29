@@ -218,7 +218,7 @@ fn documented_flags_are_accepted() {
     let text = String::from_utf8_lossy(&help.stdout).into_owned();
     let flags = text.split("ENVIRONMENT").next().unwrap().lines();
     let flags: Vec<&str> = flags.filter_map(|l| l.strip_prefix("    --")).collect();
-    assert_eq!(flags.len(), 12, "{flags:?}");
+    assert_eq!(flags.len(), 13, "{flags:?}");
     for line in flags {
         let mut words = line.split_whitespace();
         let flag = format!("--{}", words.next().unwrap());
@@ -495,7 +495,7 @@ fn banner_dot_sits_over_the_i() {
 }
 
 /// Serves canned HTTP responses: path -> (status, extra headers, body). Answers `n` requests.
-fn http_server(routes: Vec<(&'static str, u16, &'static str, String)>, n: usize) -> String {
+fn http_server(routes: Vec<(&'static str, u16, &'static str, Vec<u8>)>, n: usize) -> String {
     use std::io::{BufRead, BufReader};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -516,12 +516,13 @@ fn http_server(routes: Vec<(&'static str, u16, &'static str, String)>, n: usize)
                 .iter()
                 .find(|r| r.0 == path)
                 .map(|r| (r.1, r.2, r.3.clone()))
-                .unwrap_or((404, "", String::new()));
+                .unwrap_or((404, "", Vec::new()));
             let _ = write!(
                 stream,
-                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n{body}",
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n{headers}\r\n",
                 body.len()
             );
+            let _ = stream.write_all(&body);
         }
     });
     format!("http://{addr}")
@@ -551,7 +552,7 @@ fn update_check_reports_the_latest_release() {
             "/releases/latest",
             200,
             "",
-            json!({"tag_name": "v9.9.9"}).to_string(),
+            json!({"tag_name": "v9.9.9"}).to_string().into_bytes(),
         )],
         2,
     );
@@ -591,6 +592,221 @@ fn update_explains_api_failures() {
     let v = update(&["--check"], &api);
     assert_eq!(v["error"]["code"], "ERR_NETWORK");
     assert!(v["error"]["message"].as_str().unwrap().contains("404"));
+}
+
+fn sha256(data: &[u8]) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(data);
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut tar = tar::Builder::new(gz);
+    for (path, body) in files {
+        let mut header = tar::Header::new_gnu();
+        // written directly, because the tar crate refuses to create `..` paths
+        header.as_old_mut().name[..path.len()].copy_from_slice(path.as_bytes());
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append(&header, *body).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap()
+}
+
+/// A `models` release: tiny v1 and v2, tiny v3 with a future spec, and packages that must fail.
+/// Returns the download URL and a models directory that does not exist yet.
+fn model_release(name: &str) -> (String, PathBuf) {
+    let onnx = std::fs::read(format!("{FIXTURES}/tiny/model.onnx")).unwrap();
+    let spec = |name: &str, spec: u32, source: &str| -> Value {
+        let text = std::fs::read(format!("{FIXTURES}/tiny/model.json")).unwrap();
+        let mut v: Value = serde_json::from_slice(&text).unwrap();
+        v["name"] = json!(name);
+        v["spec"] = json!(spec);
+        v["source"] = json!(source);
+        v
+    };
+    let mut routes: Vec<(&'static str, u16, &'static str, Vec<u8>)> = Vec::new();
+    let mut entries = Vec::new();
+    let mut publish = |name: &str, version: u32, model: Value, extra: &[(&str, &[u8])]| {
+        // the published file may be formatted differently from the manifest
+        let text = serde_json::to_vec_pretty(&model).unwrap();
+        let (json_path, onnx_path) = (format!("{name}/model.json"), format!("{name}/model.onnx"));
+        let mut files: Vec<(&str, &[u8])> = vec![(&json_path, &text)];
+        if name != "partial" {
+            files.push((&onnx_path, &onnx));
+        }
+        files.extend_from_slice(extra);
+        let package = tar_gz(&files);
+        let hash = match name {
+            "corrupt" => "0".repeat(64),
+            _ => sha256(&package),
+        };
+        entries.push(json!({
+            "name": name, "version": version, "license": "MIT", "size": package.len(),
+            "sha256": hash, "model": model,
+        }));
+        let path = format!("/download/models/{name}-v{version}.tar.gz");
+        let headers = match name {
+            "cut" => "Content-Length: 99999999\r\n",
+            _ => "",
+        };
+        routes.push((Box::leak(path.into_boxed_str()), 200, headers, package));
+    };
+    publish("tiny", 1, spec("tiny", 1, "first"), &[]);
+    publish("tiny", 2, spec("tiny", 1, "second"), &[]);
+    publish("tiny", 3, spec("tiny", 3, "future"), &[]);
+    publish("future", 1, spec("future", 3, "future"), &[]);
+    publish("corrupt", 1, spec("corrupt", 1, ""), &[]);
+    publish("cut", 1, spec("cut", 1, ""), &[]);
+    publish("partial", 1, spec("partial", 1, ""), &[]);
+    publish("evil", 1, spec("evil", 1, ""), &[("../../escaped", b"x")]);
+    publish("..", 1, spec("..", 1, ""), &[]);
+    let manifest = json!({ "manifest": 1, "models": entries }).to_string();
+    routes.push(("/download/models/manifest.json", 200, "", manifest.into()));
+    let base = std::env::temp_dir().join(format!("censoria-pkg-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    (http_server(routes, usize::MAX), base.join("models"))
+}
+
+fn models_cmd(url: &str, dir: &Path, args: &[&str]) -> (Option<i32>, Vec<Value>) {
+    let out = Command::new(env!("CARGO_BIN_EXE_censoria"))
+        .arg("models")
+        .args(args)
+        .env("CENSORIA_MODELS_DIR", dir)
+        .env("CENSORIA_UPDATE_DOWNLOAD", format!("{url}/download"))
+        .env("NO_PROXY", "*")
+        .output()
+        .unwrap();
+    (out.status.code(), lines(&out))
+}
+
+#[test]
+fn models_install_and_update() {
+    let (url, dir) = model_release("install");
+    let run = |args: &[&str]| models_cmd(&url, &dir, args);
+    let source = || -> Value {
+        let text = std::fs::read(dir.join("tiny/model.json")).unwrap();
+        serde_json::from_slice::<Value>(&text).unwrap()["source"].take()
+    };
+
+    // the newest version this binary can run, not the newest published
+    let (code, l) = run(&["install", "tiny"]);
+    assert_eq!(code, Some(0), "{l:?}");
+    assert_eq!(l[0]["model"], "tiny");
+    assert_eq!(l[0]["data"]["installed"], true);
+    assert_eq!(l[0]["data"]["version"], 2);
+    assert_eq!(source(), "second");
+    let listed = lines(&censoria(&["models"], &dir, None)).remove(0);
+    assert_eq!(listed["data"]["models"][0]["valid"], true, "{listed}");
+    let again = &run(&["install", "tiny"]).1[0]["data"];
+    assert_eq!(again["installed"], false);
+    assert_eq!(again["reason"], "up_to_date");
+
+    // an older package is updated, and files the user added stay
+    let mut old: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("tiny/model.json")).unwrap()).unwrap();
+    old["source"] = json!("first");
+    std::fs::write(dir.join("tiny/model.json"), old.to_string()).unwrap();
+    std::fs::write(dir.join("tiny/notes.txt"), "mine").unwrap();
+    let (code, l) = run(&["install", "tiny"]);
+    assert_eq!(code, Some(1));
+    assert_eq!(l[0]["error"]["code"], "ERR_MODEL_EXISTS");
+    let check = &run(&["update", "--check"]).1[0]["data"];
+    assert_eq!(check["update_available"], true, "{check}");
+    assert_eq!(check["version"], 1);
+    assert_eq!(source(), "first", "--check changes nothing");
+    let done = &run(&["update"]).1[0]["data"];
+    assert_eq!(done["updated"], true, "{done}");
+    assert_eq!(done["previous_version"], 1);
+    assert_eq!(done["new_version"], 2);
+    assert_eq!(source(), "second");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("tiny/notes.txt")).unwrap(),
+        "mine"
+    );
+
+    // an edited model is only replaced with --force
+    old["source"] = json!("edited");
+    std::fs::write(dir.join("tiny/model.json"), old.to_string()).unwrap();
+    let kept = &run(&["update", "tiny"]).1[0]["data"];
+    assert_eq!(kept["updated"], false);
+    assert_eq!(kept["reason"], "modified");
+    let refused = &run(&["install", "tiny"]).1[0]["error"];
+    assert_eq!(refused["code"], "ERR_MODEL_EXISTS");
+    assert_eq!(source(), "edited");
+    assert_eq!(run(&["update", "--force"]).1[0]["data"]["updated"], true);
+    assert_eq!(source(), "second");
+
+    // a missing model.onnx is repaired; a model of the user's own is left alone
+    std::fs::remove_file(dir.join("tiny/model.onnx")).unwrap();
+    std::fs::create_dir_all(dir.join("mine")).unwrap();
+    std::fs::write(dir.join("mine/model.json"), "{}").unwrap();
+    let (code, l) = run(&["update"]);
+    assert_eq!(code, Some(0), "{l:?}");
+    assert_eq!(l[0]["model"], "mine");
+    assert_eq!(l[0]["data"]["reason"], "not_published");
+    assert_eq!(l[1]["data"]["updated"], true);
+    assert!(dir.join("tiny/model.onnx").is_file());
+
+    let available = run(&["available"]).1.remove(0)["data"]["models"].take();
+    let find = |n: &str| {
+        let list = available.as_array().unwrap();
+        list.iter().find(|m| m["name"] == n).unwrap().clone()
+    };
+    assert_eq!(find("tiny")["version"], 2);
+    assert_eq!(find("tiny")["installed_version"], 2);
+    assert_eq!(find("tiny")["categories"], json!({"nsfw": ["nsfw"]}));
+    assert_eq!(find("future")["supported"], false);
+    assert_eq!(find("cut")["installed"], false);
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn models_install_failures_change_nothing() {
+    let (url, dir) = model_release("failures");
+    let run = |args: &[&str]| models_cmd(&url, &dir, args);
+    for (name, want) in [
+        ("corrupt", "ERR_UPDATE_FAILED"),
+        ("partial", "ERR_UPDATE_FAILED"),
+        ("cut", "ERR_NETWORK"),
+        ("unknown", "ERR_INVALID_REQUEST"),
+        ("future", "ERR_INVALID_REQUEST"),
+        ("..", "ERR_INVALID_REQUEST"),
+        ("../x", "ERR_INVALID_REQUEST"),
+    ] {
+        let (code, l) = run(&["install", name]);
+        assert_eq!(code, Some(1), "{name}");
+        assert_eq!(l[0]["error"]["code"], want, "{name}: {}", l[0]);
+        let left = std::fs::read_dir(&dir).map_or(0, |d| d.count());
+        assert_eq!(left, 0, "{name} left files behind");
+    }
+    // `..` entries of an archive are dropped
+    let (_, l) = run(&["install", "evil"]);
+    assert_eq!(l[0]["ok"], true, "{}", l[0]);
+    let base = dir.parent().unwrap();
+    assert!(!base.join("escaped").exists() && !dir.join("escaped").exists());
+
+    // one failure does not stop the others
+    let (code, l) = run(&["install", "corrupt", "tiny"]);
+    assert_eq!(code, Some(1));
+    assert_eq!((&l[0]["ok"], &l[1]["ok"]), (&json!(false), &json!(true)));
+
+    for args in [
+        &["frob"][..],
+        &["install"],
+        &["available", "x"],
+        &["update", "cut"],
+    ] {
+        let (code, l) = run(args);
+        assert_eq!(code, Some(1), "{args:?}");
+        assert_eq!(l[0]["error"]["code"], "ERR_INVALID_REQUEST", "{args:?}");
+    }
+    let (_, l) = models_cmd("http://127.0.0.1:1", &dir, &["available"]);
+    assert_eq!(l[0]["error"]["code"], "ERR_NETWORK");
+    std::fs::remove_dir_all(base).unwrap();
 }
 
 /// A worker with stdin kept open, answered `ping` (so its signal handler is installed).
