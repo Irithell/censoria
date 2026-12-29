@@ -129,6 +129,14 @@ main() {
   fi
   chmod +x "${root}/censoria"
 
+  # An installed model is left as it is; "censoria models update" replaces it.
+  for model in "$root"/models/*/; do
+    name="$(basename "$model")"
+    if [ -f "${bundle_dir}/models/${name}/model.json" ] && [ -f "${bundle_dir}/models/${name}/model.onnx" ]; then
+      rm -rf "$model"
+    fi
+  done
+
   # Replace file by file: models the user added to the bundle stay, and running
   # processes keep their old (unlinked) binary and library.
   mkdir -p "$bundle_dir" "$bin_dir"

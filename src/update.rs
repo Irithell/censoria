@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::errors::{Error, Result, ERR_NETWORK, ERR_UPDATE_FAILED};
+use crate::model::{MODEL_FILE, SPEC_FILE};
 use crate::{platform, VERSION_TAG};
 
 const REPO: &str = "Irithell/censoria";
@@ -299,11 +300,22 @@ fn install_archive(archive: &[u8], dir: &Path, exe: &Path) -> Result<()> {
                     "archive: the censoria binary is missing",
                 ));
             }
+            // an installed model is left as it is; censoria models update replaces it
+            files.retain(|f| !in_installed_model(dir, f));
             // the binary goes last: a failure before it leaves the old binary in place to retry
             files.sort_by_key(|f| f.as_os_str() == exe_name);
             Ok(())
         },
     )
+}
+
+/// Whether `file`, relative to `dir`, belongs to a model that already has its two files there.
+fn in_installed_model(dir: &Path, file: &Path) -> bool {
+    let model: PathBuf = file.components().take(2).collect();
+    file.starts_with("models")
+        && [SPEC_FILE, MODEL_FILE]
+            .iter()
+            .all(|f| dir.join(&model).join(f).is_file())
 }
 
 /// Unpacks an archive into a staging directory inside `parent`, then moves every file under
@@ -517,13 +529,30 @@ mod tests {
         std::fs::create_dir_all(base.join("models/mine")).unwrap();
         std::fs::write(base.join("censoria"), "old binary").unwrap();
         std::fs::write(base.join("models/mine/model.json"), "mine").unwrap();
+        // `kept` is complete; `broken` lost its model.onnx
+        for (path, body) in [
+            ("models/kept/model.json", "edited"),
+            ("models/kept/model.onnx", "old"),
+            ("models/broken/model.json", "old"),
+        ] {
+            std::fs::create_dir_all(base.join(path).parent().unwrap()).unwrap();
+            std::fs::write(base.join(path), body).unwrap();
+        }
 
         let root = format!("censoria-{}", platform());
         let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(
             Vec::new(),
             flate2::Compression::fast(),
         ));
-        for (path, body) in [("censoria", "new binary"), ("models/a/model.json", "a")] {
+        for (path, body) in [
+            ("censoria", "new binary"),
+            ("models/a/model.json", "a"),
+            ("models/kept/model.json", "new"),
+            ("models/kept/model.onnx", "new"),
+            ("models/kept/LICENSE", "new"),
+            ("models/broken/model.json", "new"),
+            ("models/broken/model.onnx", "new"),
+        ] {
             let mut header = tar::Header::new_gnu();
             header.set_size(body.len() as u64);
             header.set_mode(0o755);
@@ -538,6 +567,11 @@ mod tests {
         assert_eq!(read("censoria"), "new binary");
         assert_eq!(read("models/a/model.json"), "a");
         assert_eq!(read("models/mine/model.json"), "mine");
+        assert_eq!(read("models/kept/model.json"), "edited");
+        assert_eq!(read("models/kept/model.onnx"), "old");
+        assert!(!base.join("models/kept/LICENSE").exists());
+        assert_eq!(read("models/broken/model.json"), "new");
+        assert_eq!(read("models/broken/model.onnx"), "new");
         let left: Vec<_> = std::fs::read_dir(&base)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())

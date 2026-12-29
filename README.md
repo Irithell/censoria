@@ -106,7 +106,7 @@ The script downloads the archive for your platform and `checksums.sha256`, and r
 | `CENSORIA_INSTALL_DIR` | Archive directory |
 | `CENSORIA_BIN_DIR` | Directory of the `censoria` link |
 
-Running the script again replaces the files of the archive and keeps models you added to `models/`. On Windows, use a [release archive](#release-archives).
+Running the script again replaces the program and leaves the installed models as they are: it only adds a bundled model that is missing. On Windows, use a [release archive](#release-archives).
 
 ### Update
 
@@ -115,7 +115,7 @@ censoria update --check   # compare with the latest release
 censoria update           # download, verify, and replace
 ```
 
-`update` downloads the archive for your platform, checks it against `checksums.sha256`, and replaces the files of the archive in the directory of the running binary: the binary, the ONNX Runtime library, the bundled models, and the license files. Models you added are kept. If replacing a file fails, the files already replaced are restored.
+`update` downloads the archive for your platform, checks it against `checksums.sha256`, and replaces the files of the archive in the directory of the running binary: the binary, the ONNX Runtime library, and the license files. Installed models are left as they are, and a missing bundled model is added; `censoria models update` updates models. If replacing a file fails, the files already replaced are restored.
 
 An installed release candidate (a version with `-`, such as `v0.1.0-rc.1`) updates to the newest release, including other candidates; a stable version updates only to the latest stable release. A binary built from source reports version `dev` and is never replaced (`"reason": "dev_build"`).
 
