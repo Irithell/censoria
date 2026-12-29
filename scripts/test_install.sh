@@ -57,6 +57,7 @@ cat > "${FIXTURES}/tree/censoria-${PLATFORM}/censoria" <<'STUB'
 printf '{"ok":true,"data":{"version":"v0.0.0-stub"}}\n'
 STUB
 printf '{}' > "${FIXTURES}/tree/censoria-${PLATFORM}/models/stub/model.json"
+printf 'weights' > "${FIXTURES}/tree/censoria-${PLATFORM}/models/stub/model.onnx"
 printf 'x' > "${FIXTURES}/nobin/censoria-${PLATFORM}/README.md"
 tar -czf "${FIXTURES}/good.tar.gz" -C "${FIXTURES}/tree" "censoria-${PLATFORM}"
 tar -czf "${FIXTURES}/nobin.tar.gz" -C "${FIXTURES}/nobin" "censoria-${PLATFORM}"
@@ -147,10 +148,18 @@ run_valid_case() {
     grep -q "/releases/latest/download/" "${dir}/urls" || fail "$label" "did not fetch latest"
   fi
   assert_tmp_clean "$dir" "$label"
-  # reinstall over an existing bundle
+  # reinstall over an existing bundle, with the bundled model edited
+  printf 'edited' > "${dir}/bundle/models/stub/model.json"
   run_install "$dir" "$2" "$3" "${FIXTURES}/good.tar.gz" 0 0 "${4:-}"
   [ "$rc" -eq 0 ] || fail "$label" "reinstall exit $rc; stderr: $(cat "${dir}/stderr")"
   [ "$(cat "${dir}/bundle/models/mine/model.json")" = "mine" ] || fail "$label" "user model lost on reinstall"
+  [ "$(cat "${dir}/bundle/models/stub/model.json")" = "edited" ] || fail "$label" "edited model replaced"
+  # a model without its weights is repaired
+  rm "${dir}/bundle/models/stub/model.onnx"
+  run_install "$dir" "$2" "$3" "${FIXTURES}/good.tar.gz" 0 0 "${4:-}"
+  [ "$rc" -eq 0 ] || fail "$label" "repair exit $rc; stderr: $(cat "${dir}/stderr")"
+  [ "$(cat "${dir}/bundle/models/stub/model.json")" = "{}" ] || fail "$label" "broken model not repaired"
+  [ -f "${dir}/bundle/models/stub/model.onnx" ] || fail "$label" "weights not repaired"
   printf 'PASS [%s]\n' "$label"
 }
 

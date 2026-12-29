@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - `nsfw_score`, and `positive` in `censoria models`, are `null` for a model without the `nsfw` category. This only happens with `spec` 2 models; consumers that read them as a number or a list must handle `null`.
+- `censoria update` and `install.sh` leave installed models as they are and only add a bundled model that is missing. They used to replace the bundled models. The update from `v0.1.0` still runs the old updater, so it replaces them once: copy a bundled model you edited before updating.
 - `censoria models` rejects unknown arguments with `ERR_INVALID_REQUEST`. It used to ignore them.
 - `censoria <command> -h` prints the flags of that command instead of the full help screen.
 
